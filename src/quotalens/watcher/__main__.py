@@ -17,6 +17,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="quotalens-watcher")
     parser.add_argument("--once", action="store_true", help="read every account once and exit")
     args = parser.parse_args(argv)
+    if not args.once:
+        # Blocked from here and taken with sigwait below. A SIGTERM that comes before this line
+        # is lost when this process is PID 1 (the kernel drops a signal left at its default
+        # action), so the earlier the better; compose adds an init process for that window.
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
     logging.basicConfig(level=os.environ.get("QUOTALENS_LOG", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log = logging.getLogger("quotalens.watcher")
@@ -32,11 +37,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # The loop runs in a thread and this one waits for the signal with sigwait. A signal handler
     # that sets an Event can wait forever on a lock this thread already holds inside Event.wait.
-    # As PID 1 in a container the kernel drops a signal left at its default action, blocked or
-    # not, so each one gets a handler that does nothing; sigwait takes it before it would run.
-    for number in STOP_SIGNALS:
-        signal.signal(number, lambda *_: None)
-    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
     stop = threading.Event()
 
     def loop() -> None:

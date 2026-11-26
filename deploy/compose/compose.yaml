@@ -8,6 +8,7 @@ services:
       context: ../..
       target: server
     image: ghcr.io/dor1a/quotalens:${QUOTALENS_TAG:-dev}
+    init: true
     env_file:
       - .env
     volumes:
@@ -21,6 +22,7 @@ services:
       context: ../..
       target: watcher
     image: ghcr.io/dor1a/quotalens-watcher:${QUOTALENS_TAG:-dev}
+    init: true
     env_file:
       - .env
     depends_on:
