@@ -31,6 +31,9 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R2 | Each account has its own sign-in, kept apart from every other account and from the machines the account is also used on |
 | R3 | A `server` stores the readings and serves a web page with all accounts |
 | R4 | Development starts with Docker Compose on one machine. Running it elsewhere comes later |
+| R5 | Python 3.14 for both the watcher and the server, in this one repository, one Dockerfile with a server target and a watcher target. The Claude Agent SDK, the official way to read Claude's limits, comes in TypeScript and Python only |
+| R6 | The server keeps each account's latest reading in one JSON file, written to a temporary file and moved over the old one. No database |
+| R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills |
 
 ### Proposed
 
@@ -41,7 +44,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 | P3 | Store each reading as a list of windows (service, account, window name or kind, length when known, percent used, reset time, read at), not as fixed five-hour and weekly columns | The windows differ by plan and may be missing |
 | P4 | The watcher signs each account in once in its own directory (a Docker volume per account) and never copies login files from another machine | Codex rotates its refresh token, so a shared `auth.json` breaks one side |
 | P5 | Warn on the page some days before a Claude sign-in ends, from `claude auth status` | The login does not renew with use |
-| P6 | Server and watcher in Go, the page with HTMX, readings in SQLite, both in this one repository (`cmd/quotalens`, `cmd/quotalens-watcher`, one Dockerfile with two targets), as in hikifune | Same shape as the other tools here, one tag builds both |
+| P6 | The server on the standard library (`http.server`), no web framework; HTMX when the page needs to update parts of itself | Few pages and few viewers. Nothing to keep up to date |
 | P7 | The watcher pushes readings to the server over HTTP with a shared token | The server needs nothing open toward the watcher |
 
 ### Not doing
@@ -58,8 +61,8 @@ Proposed order. Each milestone ends when its "Done when" holds.
 
 ### M0. Skeleton
 
-- `go.mod`, `cmd/quotalens`, `cmd/quotalens-watcher`, `internal/`, one Dockerfile with a server target and a watcher target, `compose.yaml`, `.env.example`.
-- GitHub Actions: `go vet`, `go test` and both image builds on every push. Images go to GHCR on tags only.
+- `src/quotalens/` with `reading.py` (the reading model, P3), `store.py` (the JSON file, R6), `server/` (the page, `/healthz`, `POST /api/readings` with the token) and `watcher/` (settings, the loop and the sending, no readers yet). One Dockerfile with a server target and a watcher target, `deploy/compose/compose.yaml`, `.env.example`.
+- GitHub Actions: the unit tests and both image builds on every push. Images go to GHCR on tags only.
 
 Done when: CI passes on `dev` and `docker compose up` starts both with an empty page.
 
@@ -88,7 +91,7 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | # | Question | Notes |
 | -- | -- | -- |
 | 1 | Does asking `/usage` through the Agent SDK count against the limits | The documentation does not say. Measure in M2 before choosing the interval |
-| 2 | How the Go watcher talks to the Agent SDK | The SDK is TypeScript or Python: a small helper process, or the same stream-json protocol the SDK speaks to Claude Code |
+| 2 | What the watcher image needs for the Agent SDK | The Python SDK starts the Claude Code CLI, so the image needs both. Codex needs its CLI too |
 | 3 | Fall back to `cachedUsageUtilization` in `~/.claude.json` | No extra reads, but the format is not documented and has internal field names |
 | 4 | One watcher for all accounts or one per account | One per account keeps sign-ins further apart; one for all is simpler to run |
 | 5 | How long readings are kept, and whether the page shows history | |
@@ -96,3 +99,4 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | 7 | How a person signs in to the page | Local only at first |
 | 8 | "Done when" for M3 and M4 | |
 | 9 | How often the official clients read the limits on their own | The default interval (P2) should not be shorter. The cache in `~/.claude.json` did not change for 20 minutes while the usage panel was open, so the panel may read only when opened |
+| 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in the documented `usage_report`; its `extra_usage` (usage credits) is. Look at the real `usage_report` in M2. quotalens shows them and never uses them |

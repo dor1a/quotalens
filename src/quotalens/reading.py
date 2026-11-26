@@ -1,0 +1,153 @@
+"""What the watcher reads for one account and the server keeps: the share of each limit
+window used and when it resets (PLAN P3)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from dataclasses import dataclass, field
+
+SERVICES = ("claude", "codex")
+ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+WINDOW_NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+MAX_WINDOWS = 16
+MAX_ERROR = 300
+# Far enough from datetime's own limits that any time zone can show a time in range.
+EARLIEST = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+LATEST = dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc)
+# 2026-11-26T13:00:00Z, with up to six digits of a second and an offset of +HH:MM or -HH:MM.
+ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](\d{2}):(\d{2}))")
+ACCOUNT_RULE = "1 to 40 lowercase letters, digits and hyphens, starting with a letter or digit"
+
+
+def _utc(value: object, what: str, optional: bool = True) -> dt.datetime | None:
+    """The same time in UTC, so that comparing two times never depends on their zones."""
+    if value is None and optional:
+        return None
+    if not isinstance(value, dt.datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{what} needs a time with its zone")
+    try:
+        inside = EARLIEST <= value < LATEST
+    except OverflowError:
+        inside = False
+    if not inside:
+        raise ValueError(f"{what} is out of range: {value.isoformat()}")
+    return value.astimezone(dt.timezone.utc)
+
+
+def _time(value: object) -> dt.datetime | None:
+    """An ISO 8601 time with its zone, or None. A time without a zone is refused: the watcher
+    and the server may sit in different zones."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"time is not a string: {value!r}")
+    match = ISO_TIME.fullmatch(value)
+    if not match or (match[1] and (int(match[1]) > 23 or int(match[2]) > 59)):
+        raise ValueError(f"time is not ISO 8601 with its zone: {value!r}")
+    when = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        when = when.astimezone(dt.timezone.utc)
+    except OverflowError:
+        raise ValueError(f"time is out of range: {value!r}") from None
+    return _utc(when, "time")
+
+
+def _text(when: dt.datetime | None) -> str | None:
+    return None if when is None else when.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class Window:
+    """One limit window: five_hour, weekly, a model's weekly, Codex's primary or secondary."""
+
+    name: str
+    used_percent: float
+    resets_at: dt.datetime | None = None
+    length_minutes: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not WINDOW_NAME.fullmatch(self.name):
+            raise ValueError(f"bad window name: {self.name!r}")
+        if isinstance(self.used_percent, bool) or not isinstance(self.used_percent, (int, float)):
+            raise ValueError(f"used_percent is not a number: {self.used_percent!r}")
+        if not 0 <= self.used_percent <= 100:
+            raise ValueError(f"used_percent out of 0..100: {self.used_percent!r}")
+        object.__setattr__(self, "resets_at", _utc(self.resets_at, "resets_at"))
+        if self.length_minutes is not None and (
+                isinstance(self.length_minutes, bool) or not isinstance(self.length_minutes, int)
+                or not 0 < self.length_minutes <= 366 * 24 * 60):
+            raise ValueError(f"bad length_minutes: {self.length_minutes!r}")
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "used_percent": self.used_percent,
+                "resets_at": _text(self.resets_at), "length_minutes": self.length_minutes}
+
+    @classmethod
+    def from_json(cls, data: object) -> Window:
+        if not isinstance(data, dict):
+            raise ValueError("window is not an object")
+        try:
+            return cls(data["name"], data["used_percent"], _time(data.get("resets_at")), data.get("length_minutes"))
+        except KeyError as e:
+            raise ValueError(f"window is missing {e.args[0]}") from None
+
+
+@dataclass(frozen=True)
+class Reading:
+    """The latest reading of one account. `error` is why the last read failed, with the
+    windows of the last good one kept."""
+
+    service: str
+    account: str
+    read_at: dt.datetime
+    windows: tuple[Window, ...] = field(default_factory=tuple)
+    error: str = ""
+    login_expires_at: dt.datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.service, str) or self.service not in SERVICES:
+            raise ValueError(f"unknown service: {self.service!r}")
+        if not isinstance(self.account, str) or not ACCOUNT_NAME.fullmatch(self.account):
+            raise ValueError(f"bad account name {self.account!r}: {ACCOUNT_RULE}")
+        object.__setattr__(self, "read_at", _utc(self.read_at, "read_at", optional=False))
+        object.__setattr__(self, "login_expires_at", _utc(self.login_expires_at, "login_expires_at"))
+        if not isinstance(self.windows, tuple) or not all(isinstance(w, Window) for w in self.windows):
+            raise ValueError("windows is not a tuple of windows")
+        if len(self.windows) > MAX_WINDOWS:
+            raise ValueError(f"more than {MAX_WINDOWS} windows")
+        if len({w.name for w in self.windows}) != len(self.windows):
+            raise ValueError("two windows with one name")
+        if not isinstance(self.error, str) or len(self.error) > MAX_ERROR:
+            raise ValueError("error is not a short string")
+        try:
+            self.error.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("error is not valid text") from None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.service, self.account
+
+    def to_json(self) -> dict:
+        return {"service": self.service, "account": self.account, "read_at": _text(self.read_at),
+                "windows": [w.to_json() for w in self.windows], "error": self.error,
+                "login_expires_at": _text(self.login_expires_at)}
+
+    @classmethod
+    def from_json(cls, data: object) -> Reading:
+        """A reading from its JSON form. Raises ValueError for anything malformed."""
+        if not isinstance(data, dict):
+            raise ValueError("reading is not an object")
+        try:
+            windows = data.get("windows", [])
+            if not isinstance(windows, list):
+                raise ValueError("windows is not a list")
+            read_at = _time(data["read_at"])
+            if read_at is None:
+                raise ValueError("read_at is missing")
+            return cls(data["service"], data["account"], read_at,
+                       tuple(Window.from_json(w) for w in windows), data.get("error", ""),
+                       _time(data.get("login_expires_at")))
+        except KeyError as e:
+            raise ValueError(f"missing field: {e.args[0]}") from None

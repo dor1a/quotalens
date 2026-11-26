@@ -1,0 +1,10 @@
+[project]
+name = "quotalens"
+description = "Shows the usage limits of several Claude and Codex accounts, and when they reset, on one page"
+requires-python = ">=3.14"
+license = "MIT"
+dynamic = ["version"]
+dependencies = []
+
+[tool.setuptools.dynamic]
+version = { attr = "quotalens.__version__" }

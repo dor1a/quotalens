@@ -1,0 +1,9 @@
+.git
+.github
+docs
+tests
+deploy
+Dockerfile
+.dockerignore
+.env
+**/__pycache__
