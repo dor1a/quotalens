@@ -12,6 +12,7 @@ ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 WINDOW_NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
 MAX_WINDOWS = 16
 MAX_ERROR = 300
+MAX_RESET_PASSES = 1000
 # Far enough from datetime's own limits that any time zone can show a time in range.
 EARLIEST = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
 LATEST = dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc)
@@ -96,7 +97,9 @@ class Window:
 @dataclass(frozen=True)
 class Reading:
     """The latest reading of one account. `error` is why the last read failed, with the
-    windows of the last good one kept."""
+    windows of the last good one kept. `reset_passes` is how many limit resets the account
+    can still use (Codex's rate limit reset credits), None when the service does not say;
+    `reset_passes_expire_at` is when the first of them runs out."""
 
     service: str
     account: str
@@ -104,6 +107,8 @@ class Reading:
     windows: tuple[Window, ...] = field(default_factory=tuple)
     error: str = ""
     login_expires_at: dt.datetime | None = None
+    reset_passes: int | None = None
+    reset_passes_expire_at: dt.datetime | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.service, str) or self.service not in SERVICES:
@@ -112,6 +117,12 @@ class Reading:
             raise ValueError(f"bad account name {self.account!r}: {ACCOUNT_RULE}")
         object.__setattr__(self, "read_at", _utc(self.read_at, "read_at", optional=False))
         object.__setattr__(self, "login_expires_at", _utc(self.login_expires_at, "login_expires_at"))
+        object.__setattr__(self, "reset_passes_expire_at",
+                           _utc(self.reset_passes_expire_at, "reset_passes_expire_at"))
+        if self.reset_passes is not None and (
+                isinstance(self.reset_passes, bool) or not isinstance(self.reset_passes, int)
+                or not 0 <= self.reset_passes <= MAX_RESET_PASSES):
+            raise ValueError(f"reset_passes needs 0 to {MAX_RESET_PASSES}: {self.reset_passes!r}")
         if not isinstance(self.windows, tuple) or not all(isinstance(w, Window) for w in self.windows):
             raise ValueError("windows is not a tuple of windows")
         if len(self.windows) > MAX_WINDOWS:
@@ -132,7 +143,8 @@ class Reading:
     def to_json(self) -> dict:
         return {"service": self.service, "account": self.account, "read_at": _text(self.read_at),
                 "windows": [w.to_json() for w in self.windows], "error": self.error,
-                "login_expires_at": _text(self.login_expires_at)}
+                "login_expires_at": _text(self.login_expires_at), "reset_passes": self.reset_passes,
+                "reset_passes_expire_at": _text(self.reset_passes_expire_at)}
 
     @classmethod
     def from_json(cls, data: object) -> Reading:
@@ -148,6 +160,7 @@ class Reading:
                 raise ValueError("read_at is missing")
             return cls(data["service"], data["account"], read_at,
                        tuple(Window.from_json(w) for w in windows), data.get("error", ""),
-                       _time(data.get("login_expires_at")))
+                       _time(data.get("login_expires_at")), data.get("reset_passes"),
+                       _time(data.get("reset_passes_expire_at")))
         except KeyError as e:
             raise ValueError(f"missing field: {e.args[0]}") from None

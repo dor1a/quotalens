@@ -31,6 +31,12 @@ def main() -> int:
     server = make_server(config, Store(config.data))
     if not config.token:
         log.warning("QUOTALENS_TOKEN is not set: the watcher cannot send readings")
+    if config.sign_in:
+        log.info("sign-in with %s, sessions last %d hours", config.oidc_issuer, config.session_hours)
+        if not config.oidc_groups:
+            log.warning("QUOTALENS_OIDC_GROUPS is empty: anyone who can sign in to the provider sees the page")
+    else:
+        log.info("sign-in is off: the page is open to anyone who can reach it")
     worker = threading.Thread(target=server.serve_forever, name="http")
     worker.start()
     log.info("quotalens %s listening on %s:%d, readings in %s", __version__, config.host, config.port, config.data)

@@ -33,7 +33,8 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R4 | Development starts with Docker Compose on one machine. Running it elsewhere comes later |
 | R5 | Python 3.14 for both the watcher and the server, in this one repository, one Dockerfile with a server target and a watcher target. The Claude Agent SDK, the official way to read Claude's limits, comes in TypeScript and Python only |
 | R6 | The server keeps each account's latest reading in one JSON file, written to a temporary file and moved over the old one. No database |
-| R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills |
+| R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills. One section per service. English by default, with a round language toggle above the light and dark one for Korean. Limit windows are named by their length, as Codex's `/status` does |
+| R8 | People sign in to the page with OpenID Connect against one provider (Keycloak at work), handled in the server on the standard library: authorization code with PKCE, the ID token's RS256 signature checked against the provider's keys, access by group. Sessions live in memory for 12 hours. The health check, static files and the watcher's endpoint stay outside the sign-in |
 
 ### Proposed
 
@@ -96,7 +97,7 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | 4 | One watcher for all accounts or one per account | One per account keeps sign-ins further apart; one for all is simpler to run |
 | 5 | How long readings are kept, and whether the page shows history | |
 | 6 | Notifications (a window nearly full, a reset, a sign-in about to end) | Discord, as the other tools here |
-| 7 | How a person signs in to the page | Local only at first |
+| 7 | How a person signs in to the page | Decided: R8 |
 | 8 | "Done when" for M3 and M4 | |
 | 9 | How often the official clients read the limits on their own | The default interval (P2) should not be shorter. The cache in `~/.claude.json` did not change for 20 minutes while the usage panel was open, so the panel may read only when opened |
-| 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in the documented `usage_report`; its `extra_usage` (usage credits) is. Look at the real `usage_report` in M2. quotalens shows them and never uses them |
+| 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in the documented `usage_report`; its `extra_usage` (usage credits) is. Look at the real `usage_report` in M2. quotalens shows them and never uses them. The reading carries `reset_passes` and when the first runs out; M1 fills them from `rateLimitResetCredits` |

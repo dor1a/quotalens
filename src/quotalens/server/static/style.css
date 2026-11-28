@@ -70,7 +70,15 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
   max-width: 1200px; margin: 0 auto; padding: 20px 20px 8px;
 }
 .brand { font-weight: 700; font-size: 18px; letter-spacing: 0.02em; }
-.zone { color: var(--ink-2); font-size: 12.5px; }
+.zone { color: var(--ink-2); font-size: 12.5px; margin-left: auto; }
+.account { display: flex; align-items: baseline; gap: 10px; color: var(--ink-2); font-size: 12.5px; }
+.account a { color: var(--ink); }
+
+/* One section per service. */
+.service { margin-bottom: 18px; }
+.section-title { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 15px; }
+.section-count { color: var(--ink-3); font-size: 12.5px; font-weight: 600; }
+.empty-row { padding: 14px 16px; color: var(--ink-3); }
 
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
@@ -97,7 +105,8 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
   border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2);
 }
-.pill-service { text-transform: lowercase; }
+.pill-pass { color: var(--ink); }
+.pill-muted { color: var(--ink-3); }
 .pill-danger { color: var(--danger); background: var(--danger-bg); border-color: transparent; }
 .pill-warn { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
 @media (max-width: 760px) {
@@ -155,6 +164,19 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
   box-shadow: var(--shadow);
 }
 .mode-toggle:hover { color: var(--ink-2); }
+/* The language toggle floats just above it, the same round button. */
+.lang-form { margin: 0; }
+.lang-toggle {
+  position: fixed; right: 20px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 10;
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0; cursor: pointer;
+  background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+}
+.lang-toggle:hover { color: var(--ink-2); }
+.lang-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.lang-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .mode-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .mode-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .mode-toggle .i-moon { display: none; }

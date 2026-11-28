@@ -1,4 +1,5 @@
-"""The dashboard: summary tiles, then one line per account with a bar for each limit window."""
+"""The dashboard: summary tiles, then a section per service with one line per account and a bar
+for each limit window. English by default, Korean on request (i18n.py)."""
 
 from __future__ import annotations
 
@@ -9,14 +10,24 @@ from importlib import resources
 from string import Template
 from zoneinfo import ZoneInfo
 
-from ..reading import Reading, Window
+from ..reading import SERVICES, Reading, Window
+from .i18n import LANGS, tr
 
 NEAR = 90  # a window this full counts as near its limit
 WARN = 70
 SIGN_IN_WARNING = dt.timedelta(days=3)
 CLOCK_SLACK = dt.timedelta(minutes=1)  # a reading this far ahead of the server's clock is shown as such
-WINDOW_NAMES = {"five_hour": "5-hour", "seven_day": "Weekly", "weekly": "Weekly", "primary": "Primary",
-                "secondary": "Secondary"}
+SERVICE_NAMES = {"claude": "Claude", "codex": "Codex"}
+# A window's length names it, as Codex's /status does: a length within 5% of one of these.
+LENGTHS = ((300, "5-hour"), (1440, "Daily"), (10080, "Weekly"), (43200, "Monthly"))
+# Names for windows whose length is not sent. A name with a model after a known prefix keeps
+# the model: seven_day_opus is "Weekly Opus".
+NAMES = {"five_hour": "5-hour", "seven_day": "Weekly", "weekly": "Weekly", "primary": "Primary",
+         "secondary": "Secondary"}
+PREFIXES = (("five_hour_", "5-hour"), ("seven_day_", "Weekly"))
+GLOBE = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/>'
+         '<path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9"/>'
+         "</svg>")
 
 _PAGE = Template(resources.files(__package__).joinpath("templates/page.html").read_text(encoding="utf-8"))
 
@@ -25,90 +36,163 @@ def _local(when: dt.datetime, zone: ZoneInfo | None) -> dt.datetime:
     return when.astimezone(zone or dt.timezone.utc)
 
 
-def _clock(when: dt.datetime, now: dt.datetime, zone: ZoneInfo | None) -> str:
-    """14:30 today, Nov 28 14:30 on another day, in the page's zone."""
+def _clock(when: dt.datetime, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+    """14:30 today, Nov 28 14:30 (11월 28일 14:30) on another day, in the page's zone."""
     there, today = _local(when, zone), _local(now, zone)
-    return there.strftime("%H:%M" if there.date() == today.date() else "%b %d %H:%M")
+    if there.date() == today.date():
+        return there.strftime("%H:%M")
+    if lang == "ko":
+        return f"{there.month}월 {there.day}일 {there:%H:%M}"
+    return there.strftime("%b %d %H:%M")
 
 
-def _span(delta: dt.timedelta) -> str:
-    """2d 3h, 2h 05m, 12m, under a minute."""
+def _span(delta: dt.timedelta, lang: str) -> str:
+    """2d 3h, 2h 05m, 12m, under a minute; in Korean 2일 3시간, 2시간 5분, 12분, 1분 미만."""
     minutes = int(delta.total_seconds() // 60)
+    ko = lang == "ko"
     if minutes < 1:
-        return "under a minute"
+        return "1분 미만" if ko else "under a minute"
     days, rest = divmod(minutes, 24 * 60)
     hours, minutes = divmod(rest, 60)
     if days:
-        return f"{days}d {hours}h"
-    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+        return f"{days}일 {hours}시간" if ko else f"{days}d {hours}h"
+    if hours:
+        return f"{hours}시간 {minutes}분" if ko else f"{hours}h {minutes:02d}m"
+    return f"{minutes}분" if ko else f"{minutes}m"
 
 
 def _level(percent: float) -> str:
     return "danger" if percent >= NEAR else "warn" if percent >= WARN else "ok"
 
 
-def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None) -> str:
-    name = WINDOW_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
+def _by_length(minutes: int | None) -> str | None:
+    if minutes is None:
+        return None
+    return next((label for length, label in LENGTHS if abs(minutes - length) <= length * 0.05), None)
+
+
+def window_label(w: Window, lang: str = "en") -> str:
+    known, qualifier = NAMES.get(w.name), ""
+    if known is None:
+        qualifier = w.name
+        for prefix, label in PREFIXES:
+            if w.name.startswith(prefix):
+                known, qualifier = label, w.name[len(prefix):]
+                break
+    base = _by_length(w.length_minutes) or known
+    pretty = qualifier.replace("_", " ").strip().title()
+    if base is None:
+        return pretty
+    return f"{tr(lang, base)} {pretty}".strip()
+
+
+def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     if w.resets_at is None:
-        reset = "reset time unknown"
+        reset = tr(lang, "reset time unknown")
     elif w.resets_at <= now:
-        reset = f"reset at {_clock(w.resets_at, now, zone)}, waiting for a new reading"
+        reset = tr(lang, "reset at {time}, waiting for a new reading", time=_clock(w.resets_at, now, zone, lang))
     else:
-        reset = f"resets in {_span(w.resets_at - now)} · {_clock(w.resets_at, now, zone)}"
+        reset = tr(lang, "resets in {span} · {time}", span=_span(w.resets_at - now, lang),
+                   time=_clock(w.resets_at, now, zone, lang))
     # Rounded down, so a window shows 100% only when it is full.
     percent = math.floor(w.used_percent)
     width = percent // 5 * 5
     return (f'<div class="win level-{_level(w.used_percent)}">'
-            f'<div class="win-head"><span class="win-name">{escape(name)}</span>'
+            f'<div class="win-head"><span class="win-name">{escape(window_label(w, lang))}</span>'
             f'<span class="win-pct">{percent}%</span></div>'
-            f'<div class="bar" role="img" aria-label="{percent}% used"><span class="w-{width}"></span></div>'
+            f'<div class="bar" role="img" aria-label="{escape(tr(lang, "{percent}% used", percent=percent))}">'
+            f'<span class="w-{width}"></span></div>'
             f'<div class="win-reset mono">{escape(reset)}</div></div>')
 
 
-def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None) -> str:
+def _passes(r: Reading, now: dt.datetime, lang: str) -> str:
+    if r.reset_passes is None:
+        return ""
+    if r.reset_passes == 0:
+        return f'<span class="pill pill-muted">{escape(tr(lang, "no reset passes"))}</span>'
+    text = tr(lang, "1 reset pass") if r.reset_passes == 1 else tr(lang, "{count} reset passes", count=r.reset_passes)
+    title = ""
+    if r.reset_passes_expire_at is not None and r.reset_passes_expire_at > now:
+        title = f' title="{escape(tr(lang, "the first runs out in {span}", span=_span(r.reset_passes_expire_at - now, lang)))}"'
+    return f'<span class="pill pill-pass"{title}>{escape(text)}</span>'
+
+
+def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     pills = []
     if r.error:
-        pills.append(f'<span class="pill pill-danger" title="{escape(r.error)}">last read failed</span>')
+        pills.append(f'<span class="pill pill-danger" title="{escape(r.error)}">{escape(tr(lang, "last read failed"))}</span>')
     if r.login_expires_at is not None and r.login_expires_at - now <= SIGN_IN_WARNING:
-        ends = "sign-in ended" if r.login_expires_at <= now else f"sign-in ends in {_span(r.login_expires_at - now)}"
+        ends = (tr(lang, "sign-in ended") if r.login_expires_at <= now
+                else tr(lang, "sign-in ends in {span}", span=_span(r.login_expires_at - now, lang)))
         pills.append(f'<span class="pill pill-warn">{escape(ends)}</span>')
     if any(w.used_percent >= NEAR for w in r.windows):
-        pills.append('<span class="pill pill-danger">near limit</span>')
-    windows = "".join(_window(w, now, zone) for w in r.windows) or '<div class="empty">No windows in this reading.</div>'
+        pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "near limit"))}</span>')
+    pills.append(_passes(r, now, lang))
+    windows = ("".join(_window(w, now, zone, lang) for w in r.windows)
+               or f'<div class="empty">{escape(tr(lang, "No windows in this reading."))}</div>')
     if r.read_at - now > CLOCK_SLACK:
-        read = f"read at {_clock(r.read_at, now, zone)}, ahead of this server's clock"
+        read = tr(lang, "read at {time}, ahead of this server's clock", time=_clock(r.read_at, now, zone, lang))
     else:
-        read = f"read {_span(now - r.read_at)} ago"
+        read = tr(lang, "read {span} ago", span=_span(now - r.read_at, lang))
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
     return (f'<li class="row{attention}">'
-            f'<div class="who"><span class="pill pill-service">{escape(r.service)}</span>'
-            f'<span class="name">{escape(r.account)}</span></div>'
+            f'<div class="who"><span class="name">{escape(r.account)}</span></div>'
             f'<div class="wins">{windows}</div>'
             f'<div class="meta"><div class="pills">{"".join(pills)}</div>'
             f'<span class="read mono">{escape(read)}</span></div></li>')
 
 
-def _summary(readings: list[Reading], now: dt.datetime) -> str:
+def _summary(readings: list[Reading], now: dt.datetime, lang: str) -> str:
     near = sum(1 for r in readings if any(w.used_percent >= NEAR for w in r.windows))
     failed = sum(1 for r in readings if r.error)
     signing = sum(1 for r in readings
                   if r.login_expires_at is not None and r.login_expires_at - now <= SIGN_IN_WARNING)
-    tiles = [(len(readings), "Accounts", "with a reading", ""),
-             (near, "Near a limit", f"a window at {NEAR}% or more", " tile-danger" if near else ""),
-             (failed, "Last read failed", "showing the reading before", " tile-danger" if failed else ""),
-             (signing, "Sign-in ending", "within 3 days", " tile-warn" if signing else "")]
+    tiles = [(len(readings), "Accounts", tr(lang, "with a reading"), ""),
+             (near, "Near a limit", tr(lang, "a window at {near}% or more", near=NEAR), " tile-danger" if near else ""),
+             (failed, "Last read failed", tr(lang, "showing the reading before"), " tile-danger" if failed else ""),
+             (signing, "Sign-in ending", tr(lang, "within 3 days"), " tile-warn" if signing else "")]
+    known = [r.reset_passes for r in readings if r.reset_passes is not None]
+    if known:
+        tiles.append((sum(known), "Reset passes", tr(lang, "left across accounts"), ""))
     return '<div class="tiles">' + "".join(
-        f'<div class="tile{cls}"><div class="tile-num">{n}</div><div class="tile-label">{escape(label)}</div>'
+        f'<div class="tile{cls}"><div class="tile-num">{n}</div><div class="tile-label">{escape(tr(lang, label))}</div>'
         f'<div class="tile-sub">{escape(sub)}</div></div>' for n, label, sub, cls in tiles) + "</div>"
 
 
-def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str) -> str:
-    """The whole page for these readings at `now`."""
+def _section(service: str, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+    name = SERVICE_NAMES[service]
+    rows = [r for r in readings if r.service == service]
+    head = (f'<h2 class="section-title" id="{service}">{escape(name)}'
+            f'<span class="section-count">{len(rows)}</span></h2>')
+    if not rows:
+        return (f'<section class="service">{head}<div class="list"><div class="empty-row">'
+                f'{escape(tr(lang, "No {service} accounts yet.", service=name))}</div></div></section>')
+    return (f'<section class="service">{head}<div class="list"><div class="list-head" aria-hidden="true">'
+            f'<span>{escape(tr(lang, "Account"))}</span><span>{escape(tr(lang, "Limit windows"))}</span>'
+            f'<span>{escape(tr(lang, "Status"))}</span></div>'
+            '<ul class="rows">' + "".join(_row(r, now, zone, lang) for r in rows) + "</ul></div></section>")
+
+
+def _language_toggle(lang: str) -> str:
+    """A round button above the light and dark toggle that shows the page in the other language."""
+    other = "ko" if lang == "en" else "en"
+    name = escape(dict(LANGS)[other])
+    return (f'<form class="lang-form" method="post" action="/lang"><button type="submit" name="lang" value="{other}" '
+            f'lang="{other}" class="lang-toggle" title="{name}" aria-label="{name}">{GLOBE}</button></form>')
+
+
+def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
+           user: str | None = None, lang: str = "en") -> str:
+    """The whole page for these readings at `now`, in `lang`, with the signed-in user when
+    sign-in is on."""
     if readings:
-        body = (_summary(readings, now) + '<section class="list"><div class="list-head" aria-hidden="true">'
-                "<span>Account</span><span>Limit windows</span><span>Status</span></div>"
-                '<ul class="rows">' + "".join(_row(r, now, zone) for r in readings) + "</ul></section>")
+        body = _summary(readings, now, lang) + "".join(_section(s, readings, now, zone, lang) for s in SERVICES)
     else:
-        body = (_summary(readings, now) + '<div class="empty-state"><h2>No readings yet</h2>'
-                "<p>The watcher sends one reading per account every interval.</p></div>")
-    return _PAGE.substitute(body=body, zone=escape(str(zone) if zone else "UTC"), version=escape(version))
+        body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
+                f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
+    account = (f'<div class="account"><span class="mono">{escape(user)}</span>'
+               f'<a href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
+    return _PAGE.substitute(
+        body=body, lang=lang, version=escape(version), account=account, language=_language_toggle(lang),
+        zone=escape(tr(lang, "All times in {zone}", zone=str(zone) if zone else "UTC")),
+        light=escape(tr(lang, "Switch to light")), dark=escape(tr(lang, "Switch to dark")))

@@ -14,6 +14,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from quotalens.reading import Reading, Window
 from quotalens.server import page
@@ -24,6 +25,11 @@ from quotalens.watcher import Config as WatcherConfig
 from quotalens.watcher import send
 
 UTC = dt.timezone.utc
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 NOW = dt.datetime(2026, 11, 26, 13, tzinfo=UTC)
 
 
@@ -97,6 +103,8 @@ class ServerTest(unittest.TestCase):
                                 (auth + b"Content-Length: abc\r\n\r\n", " 400 "),
                                 (auth + b"\r\n", " 411 "),
                                 (auth + b"Content-Length: " + b"9" * 4301 + b"\r\n\r\n", " 413 "),
+                                (auth + b"Content-Length: " + b"0" * 5000 + b"%d\r\n\r\n" % len(body) + body,
+                                 " 204 "),
                                 (auth + b"Content-Length: %d\r\nContent-Length: 65537\r\n\r\n" % len(body), " 400 "),
                                 (auth + b"Content-Length: %d\r\n\r\n" % (len(body) + 1) + body, " 400 "),
                                 (auth + b"Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n", " 400 "),
@@ -109,6 +117,51 @@ class ServerTest(unittest.TestCase):
             self.assertIn(status, head.split("\r\n")[0], request[:120])
             self.assertIn("Content-Security-Policy: default-src 'self'", head, request[:120])
             self.assertIn("X-Content-Type-Options: nosniff", head, request[:120])
+
+    def test_chunked_lines_end_in_crlf_and_take_32_trailers(self):
+        auth = b"POST /api/readings HTTP/1.1\r\nAuthorization: Bearer secret-token\r\nTransfer-Encoding: chunked\r\n\r\n"
+        body = json.dumps(Reading("codex", "home", NOW).to_json()).encode()
+        chunk = b"%x\r\n" % len(body) + body + b"\r\n"
+        trailers = b"".join(b"X-T%d: 1\r\n" % i for i in range(32))
+        for request, status in ((auth + b"%x\n" % len(body) + body + b"\r\n0\r\n\r\n", " 400 "),
+                                (auth + b"%x\r\n" % len(body) + body + b"\n0\r\n\r\n", " 400 "),
+                                (auth + chunk + b"0\r\n\n", " 400 "),
+                                (auth + chunk + b"0\r\n" + trailers + b"\r\n", " 204 "),
+                                (auth + chunk + b"0\r\n" + trailers + b"X-T32: 1\r\n\r\n", " 400 "),
+                                (auth + b" %x\r\n" % len(body) + body + b"\r\n0\r\n\r\n", " 400 "),
+                                (auth + b"%x ;ext=1\r\n" % len(body) + body + b"\r\n0\r\n\r\n", " 204 "),
+                                (auth + chunk + b"0\r\nnot-a-field\r\n\r\n", " 400 ")):
+            self.assertIn(status, self.raw(request).split("\r\n")[0], request[-60:])
+
+    def test_the_language_cookie(self):
+        request = urllib.request.Request(self.base + "/lang", data=b"lang=ko", method="POST")
+        opener = urllib.request.build_opener(NoRedirect)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            opener.open(request, timeout=5)
+        e.exception.close()
+        self.assertEqual(e.exception.code, 303)
+        cookie = e.exception.headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith("quotalens_lang=ko;"), cookie)
+        self.assertIn("HttpOnly", cookie)
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/", headers={"Cookie": "quotalens_lang=ko"}),
+                                    timeout=5) as r:
+            self.assertIn("아직 읽은 값이 없어요", r.read().decode())
+            self.assertIn("form-action 'self'", r.headers["Content-Security-Policy"])
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/", headers={"Cookie": "quotalens_lang=xx"}),
+                                    timeout=5) as r:
+            self.assertIn("No readings yet", r.read().decode())
+        for bad in (b"lang=xx", b"lang=%ff", b"x" * 10):
+            status = self.post_to("/lang", bad)
+            self.assertEqual(status, 400, bad)
+
+    def post_to(self, path, data):
+        request = urllib.request.Request(self.base + path, data=data, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
 
     def test_the_bearer_scheme_is_not_case_sensitive(self):
         good = Reading("codex", "home", NOW).to_json()
@@ -193,6 +246,53 @@ class PageTest(unittest.TestCase):
         html = page.render([], NOW, None, "dev")
         self.assertIn('<div class="tile-num">0</div><div class="tile-label">Accounts</div>', html)
         self.assertIn("No readings yet", html)
+        self.assertNotIn("Reset passes", html)
+
+    def test_windows_are_named_by_their_length(self):
+        cases = {Window("primary", 1, None, 300): "5-hour", Window("secondary", 1, None, 10080): "Weekly",
+                 Window("primary", 1, None, 1440): "Daily", Window("primary", 1, None, 43200): "Monthly",
+                 Window("primary", 1): "Primary", Window("five_hour", 1): "5-hour",
+                 Window("seven_day_opus", 1): "Weekly Opus", Window("seven_day_opus", 1, None, 10080): "Weekly Opus",
+                 Window("gpt_bucket", 1, None, 300): "5-hour Gpt Bucket", Window("odd_name", 1): "Odd Name",
+                 Window("primary", 1, None, 600): "Primary"}
+        for w, label in cases.items():
+            self.assertEqual(page.window_label(w), label, w)
+        self.assertEqual(page.window_label(Window("seven_day_opus", 1), "ko"), "주간 Opus")
+
+    def test_reset_passes(self):
+        some = Reading("codex", "a", NOW, reset_passes=2, reset_passes_expire_at=NOW + dt.timedelta(days=3))
+        one = Reading("codex", "b", NOW, reset_passes=1)
+        none = Reading("codex", "c", NOW, reset_passes=0)
+        unknown = Reading("claude", "d", NOW)
+        html = page.render([some, one, none, unknown], NOW, None, "dev")
+        self.assertIn('title="the first runs out in 3d 0h">2 reset passes</span>', html)
+        self.assertIn(">1 reset pass</span>", html)
+        self.assertIn(">no reset passes</span>", html)
+        self.assertIn('<div class="tile-num">3</div><div class="tile-label">Reset passes</div>', html)
+        self.assertEqual(html.count("reset pass"), 3)  # the reading that says nothing shows nothing
+
+    def test_claude_and_codex_get_their_own_sections(self):
+        html = page.render([Reading("codex", "home", NOW), Reading("claude", "work", NOW)], NOW, None, "dev")
+        claude, codex = html.index('id="claude"'), html.index('id="codex"')
+        self.assertLess(claude, codex)
+        self.assertLess(claude, html.index(">work<"))
+        self.assertLess(html.index(">work<"), codex)
+        self.assertLess(codex, html.index(">home<"))
+        only = page.render([Reading("claude", "work", NOW)], NOW, None, "dev")
+        self.assertIn("No Codex accounts yet.", only)
+
+    def test_korean(self):
+        r = Reading("claude", "work", NOW - dt.timedelta(minutes=3),
+                    (Window("five_hour", 93, NOW + dt.timedelta(days=1, hours=2), 300),), reset_passes=2)
+        html = page.render([r], NOW, ZoneInfo("Asia/Seoul"), "dev", "alice", "ko")
+        for text in ('<html lang="ko">', "모든 시각은 Asia/Seoul 기준", "1일 2시간 뒤 리셋 · 11월 28일 00:00",
+                     "3분 전에 읽음", "한도 임박", "리셋권 2개", ">5시간<", ">로그아웃</a>",
+                     'value="en" lang="en" class="lang-toggle" title="English"',
+                     'data-label-light="밝은 화면으로"'):
+            self.assertIn(text, html)
+        english = page.render([r], NOW, None, "dev")
+        self.assertIn('value="ko" lang="ko" class="lang-toggle" title="한국어"', english)
+        self.assertIn('<html lang="en">', english)
 
 
 class StopTest(unittest.TestCase):

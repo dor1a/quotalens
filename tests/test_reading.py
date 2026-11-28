@@ -79,3 +79,16 @@ class ReadingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetPassTest(unittest.TestCase):
+    def test_reset_passes_round_trip_and_limits(self):
+        when = dt.datetime(2026, 11, 30, 1, tzinfo=dt.timezone.utc)
+        r = Reading("codex", "home", when, reset_passes=3, reset_passes_expire_at=when)
+        back = Reading.from_json(r.to_json())
+        self.assertEqual((back.reset_passes, back.reset_passes_expire_at), (3, when))
+        self.assertIsNone(Reading.from_json(Reading("codex", "home", when).to_json()).reset_passes)
+        for bad in (-1, 1001, True, 2.0, "2"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                Reading("codex", "home", when, reset_passes=bad)
+

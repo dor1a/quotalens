@@ -1,5 +1,5 @@
 """The server's HTTP side, on the standard library: the page, its static files, a health check,
-and POST /api/readings for the watcher."""
+POST /api/readings for the watcher, and the sign-in routes when OpenID Connect is on."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import hmac
 import json
 import logging
 import re
+import urllib.parse
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Callable
@@ -16,20 +18,26 @@ from typing import Callable
 from .. import __version__
 from ..reading import Reading
 from ..store import Store
-from . import page
+from . import i18n, page
 from .config import Config
+from .oidc import LOGIN_TTL, SignIn, SignInError
 
 log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
 STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8"}
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
 DIGITS = re.compile(r"[0-9]+")
 HEX = re.compile(rb"[0-9A-Fa-f]+")
+# A trailer line: a field name, a colon and a value (RFC 9110 section 5.1 and 5.5).
+TRAILER = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+:[^\r\n]*\r\n")
 MAX_TRAILERS = 32
+SESSION_COOKIE = "quotalens_session"
+LOGIN_COOKIE = "quotalens_login"
+SIGN_IN_PATHS = ("/login", "/oidc/callback", "/logout")
 
 
 class Refused(Exception):
@@ -45,17 +53,20 @@ def _static() -> dict[str, bytes]:
     return {name: files.joinpath(name).read_bytes() for name in STATIC}
 
 
-def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | None = None):
+def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | None = None,
+                 signin: SignIn | None = None):
     """The request handler class for one server, bound to its settings and store."""
     static = _static()
     clock = now or (lambda: dt.datetime.now(dt.timezone.utc))
+    if signin is None and config.sign_in:
+        signin = SignIn(config)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "quotalens"
         sys_version = ""
         # A request line without a version is answered as HTTP/1.0, so the error carries headers.
         default_request_version = "HTTP/1.0"
-        timeout = 10  # seconds a client may take to send its request
+        timeout = 10  # seconds the server waits on any one read from the client's socket
         responded = False
 
         def parse_request(self) -> bool:
@@ -73,10 +84,10 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             super().end_headers()
 
         def _send(self, status: HTTPStatus, body: bytes = b"", content_type: str = "text/plain; charset=utf-8",
-                  extra: dict[str, str] | None = None) -> None:
+                  extra: dict[str, str] | list[tuple[str, str]] | None = None) -> None:
             self.responded = True
             self.send_response(status)
-            for name, value in (extra or {}).items():
+            for name, value in (extra.items() if isinstance(extra, dict) else extra or []):
                 self.send_header(name, value)
             if body or status != HTTPStatus.NO_CONTENT:
                 self.send_header("Content-Type", content_type)
@@ -115,8 +126,18 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
 
         def _get(self) -> None:
             path = self._path()
-            if path == "/":
-                html = page.render(store.all(), clock(), config.timezone, __version__)
+            if path in SIGN_IN_PATHS and signin is not None:
+                self._sign_in_route(path)
+            elif path == "/":
+                user = None
+                if signin is not None:
+                    session = signin.session(self._cookie(SESSION_COOKIE))
+                    if session is None:
+                        self._redirect("/login")
+                        return
+                    user = session.user
+                lang = i18n.pick(self._cookie(i18n.COOKIE))
+                html = page.render(store.all(), clock(), config.timezone, __version__, user, lang)
                 self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
             elif path == "/healthz":
                 self._send(HTTPStatus.OK, b"ok\n")
@@ -125,6 +146,68 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 self._send(HTTPStatus.OK, static[name], STATIC[name], {"Cache-Control": "no-cache"})
             else:
                 self._send(HTTPStatus.NOT_FOUND, b"not found\n")
+
+        def _cookie(self, name: str) -> str:
+            try:
+                jar = SimpleCookie(self.headers.get("Cookie", ""))
+            except CookieError:
+                return ""
+            return jar[name].value if name in jar else ""
+
+        def _set_cookie(self, name: str, value: str, max_age: int) -> tuple[str, str]:
+            secure = "; Secure" if signin is not None and signin.secure else ""
+            return "Set-Cookie", f"{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
+
+        def _redirect(self, location: str, cookies: list[tuple[str, str]] | None = None) -> None:
+            self._send(HTTPStatus.FOUND, b"", extra=[("Location", location), ("Cache-Control", "no-store"),
+                                                     *(cookies or [])])
+
+        def _sign_in_route(self, path: str) -> None:
+            assert signin is not None
+            if self.command != "GET":
+                self._send(HTTPStatus.METHOD_NOT_ALLOWED, b"use GET\n", extra={"Allow": "GET"})
+                return
+            try:
+                if path == "/login":
+                    state, location = signin.start()
+                    self._redirect(location, [self._set_cookie(LOGIN_COOKIE, state, LOGIN_TTL)])
+                elif path == "/oidc/callback":
+                    target = self.requestline.split()[1]
+                    try:
+                        query = urllib.parse.parse_qs(target.split("?", 1)[1] if "?" in target else "",
+                                                      keep_blank_values=True, max_num_fields=20)
+                    except ValueError:  # more fields than max_num_fields
+                        self._send(HTTPStatus.BAD_REQUEST, b"bad query\n")
+                        return
+                    first = {name: values[0] for name, values in query.items()}
+                    clear = self._set_cookie(LOGIN_COOKIE, "", 0)
+                    if "error" in first:
+                        log.warning("the provider ended the sign-in: %s", first["error"][:100])
+                        self._send(HTTPStatus.FORBIDDEN, b"the sign-in provider ended the sign-in\n",
+                                   extra=[clear, ("Cache-Control", "no-store")])
+                        return
+                    sid = signin.finish(first.get("state", ""), self._cookie(LOGIN_COOKIE), first.get("code", ""))
+                    self._redirect("/", [clear, self._set_cookie(SESSION_COOKIE, sid, config.session_hours * 3600)])
+                else:
+                    location = signin.sign_out(self._cookie(SESSION_COOKIE))
+                    self._redirect(location, [self._set_cookie(SESSION_COOKIE, "", 0)])
+            except SignInError as e:
+                self._send(HTTPStatus.FORBIDDEN, f"{e}\n".encode(),
+                           extra=[self._set_cookie(LOGIN_COOKIE, "", 0), ("Cache-Control", "no-store")])
+
+        def _set_lang(self) -> None:
+            """The globe menu's form: keep the language in a cookie and show the page again.
+            It works signed out too; the cookie holds nothing but a language."""
+            try:
+                form = urllib.parse.parse_qs(self._body().decode("ascii"), max_num_fields=4)
+            except (UnicodeDecodeError, ValueError):
+                raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
+            code = (form.get("lang") or [""])[0]
+            if i18n.pick(code) != code:
+                raise Refused(HTTPStatus.BAD_REQUEST, "unknown language")
+            self._send(HTTPStatus.SEE_OTHER, b"", extra=[
+                ("Location", "/"), ("Cache-Control", "no-store"),
+                ("Set-Cookie", f"{i18n.COOKIE}={code}; Path=/; Max-Age={i18n.COOKIE_AGE}; HttpOnly; SameSite=Lax")])
 
         def _authorized(self) -> bool:
             # The scheme is case-insensitive (RFC 9110 section 11.1); the token is not.
@@ -147,39 +230,47 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 raw = lengths[0].strip()
                 if not DIGITS.fullmatch(raw):
                     raise Refused(HTTPStatus.BAD_REQUEST, "Content-Length is not a number")
-                if len(raw.lstrip("0")) > 6 or int(raw) > MAX_BODY:
+                # Leading zeros dropped first: int() refuses strings over 4300 digits.
+                size = int(raw.lstrip("0") or "0") if len(raw.lstrip("0")) <= 6 else MAX_BODY + 1
+                if size > MAX_BODY:
                     raise Refused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body must be 1 byte to 64 KiB")
-                body = self.rfile.read(int(raw))
-                if len(body) != int(raw):
+                body = self.rfile.read(size)
+                if len(body) != size:
                     raise Refused(HTTPStatus.BAD_REQUEST, "body is shorter than its Content-Length")
             if not body:
                 raise Refused(HTTPStatus.BAD_REQUEST, "body must be 1 byte to 64 KiB")
             return body
 
         def _chunked(self) -> bytes:
+            # Lines end in CRLF here (RFC 9112 section 7.1). A bare LF is refused rather than read
+            # one way here and another way by a proxy in front.
             body = bytearray()
             while True:
                 line = self.rfile.readline(1024)
-                size = line.split(b";", 1)[0].strip()
-                if not line.endswith(b"\n") or not HEX.fullmatch(size):
+                # The size starts the line; space may only come before an extension's ";".
+                size = line[:-2].split(b";", 1)[0].rstrip(b" \t")
+                if not line.endswith(b"\r\n") or not HEX.fullmatch(size):
                     raise Refused(HTTPStatus.BAD_REQUEST, "bad chunk size")
                 if len(size.lstrip(b"0")) > 6 or len(body) + int(size, 16) > MAX_BODY:
                     raise Refused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body must be 1 byte to 64 KiB")
                 if int(size, 16) == 0:
                     break
                 chunk = self.rfile.read(int(size, 16))
-                if len(chunk) != int(size, 16) or self.rfile.readline(3) not in (b"\r\n", b"\n"):
+                if len(chunk) != int(size, 16) or self.rfile.readline(3) != b"\r\n":
                     raise Refused(HTTPStatus.BAD_REQUEST, "chunk is shorter than its size")
                 body += chunk
-            for _ in range(MAX_TRAILERS):
+            for _ in range(MAX_TRAILERS + 1):  # the trailer fields, then the empty line
                 line = self.rfile.readline(1024)
-                if line in (b"\r\n", b"\n"):
+                if line == b"\r\n":
                     return bytes(body)
-                if not line.endswith(b"\n"):
+                if not TRAILER.fullmatch(line):
                     break
             raise Refused(HTTPStatus.BAD_REQUEST, "chunked body does not end")
 
         def _post(self) -> None:
+            if self._path() == "/lang":
+                self._set_lang()
+                return
             if self._path() != "/api/readings":
                 self._send(HTTPStatus.NOT_FOUND, b"not found\n")
                 return
