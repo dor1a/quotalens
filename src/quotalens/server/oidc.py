@@ -44,13 +44,25 @@ MIN_MODULUS_BYTES = 256  # RSA keys under 2048 bits are refused
 # The DER prefix of a SHA-256 DigestInfo, RFC 8017 section 9.2 note 1.
 SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 B64URL = re.compile(r"[A-Za-z0-9_-]*")
-# What a request to the provider can raise besides a refusal: connection and read failures
-# (OSError, http.client.IncompleteRead and other HTTPExceptions) and bodies that are not JSON.
+# What a request to the provider can raise: connection and read failures (OSError, which
+# ProviderRefused is too, http.client.IncompleteRead and other HTTPExceptions) and bodies that
+# are not JSON.
 FETCH_ERRORS = (OSError, ValueError, http.client.HTTPException)
+MAX_NUMERIC_DATE = 10**12  # seconds; a time past this (about the year 33658) is refused
 
 
 class SignInError(Exception):
     """A sign-in that cannot finish. The message is shown to the person signing in."""
+
+
+class ProviderRefused(OSError):
+    """The provider answered with an error status. `doc` is the JSON body, if it had one, which
+    the token endpoint fills with the reason (RFC 6749 section 5.2)."""
+
+    def __init__(self, url: str, status: int, doc: Any) -> None:
+        super().__init__(f"{url} answered {status}")
+        self.status = status
+        self.doc = doc
 
 
 def b64url_decode(text: str) -> bytes:
@@ -103,7 +115,8 @@ def loads(raw: bytes | str) -> Any:
 
 
 def fetch_json(url: str, data: bytes | None = None, headers: dict[str, str] | None = None) -> Any:
-    """One request to the provider; the parsed JSON body, also for an error status."""
+    """One request to the provider and its parsed JSON body. An error status raises
+    ProviderRefused, carrying the body when it is JSON."""
     request = urllib.request.Request(url, data=data, headers={"Accept": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as r:
@@ -111,6 +124,11 @@ def fetch_json(url: str, data: bytes | None = None, headers: dict[str, str] | No
     except urllib.error.HTTPError as e:
         with e:
             raw = e.read(MAX_DOC + 1)
+        try:
+            doc = loads(raw) if len(raw) <= MAX_DOC else None
+        except ValueError:
+            doc = None
+        raise ProviderRefused(url, e.code, doc) from None
     if len(raw) > MAX_DOC:
         raise ValueError(f"{url} answered with more than {MAX_DOC} bytes")
     return loads(raw)
@@ -213,7 +231,13 @@ class Provider:
 
 
 def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """A NumericDate this server can compare: an int or a finite float, within MAX_NUMERIC_DATE.
+    The int is bounded first, since math.isfinite turns a huge int into a float and overflows."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, int):
+        return abs(value) < MAX_NUMERIC_DATE
+    return math.isfinite(value) and abs(value) < MAX_NUMERIC_DATE
 
 
 def check_id_token(token: str, provider: Provider, client_id: str, nonce: str, now: float) -> dict[str, Any]:
@@ -400,6 +424,8 @@ class SignIn:
             form["client_id"] = self.config.oidc_client_id
         try:
             answer = self._fetch(endpoints.token, urllib.parse.urlencode(form).encode(), headers)
+        except ProviderRefused as e:
+            answer = e.doc  # a refused code comes back as 400 with {"error": ...}
         except FETCH_ERRORS as e:
             log.error("could not exchange the sign-in code at %s: %s", endpoints.token, e)
             raise SignInError("the sign-in provider could not be reached") from None

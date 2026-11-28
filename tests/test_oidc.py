@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from quotalens.reading import Reading
@@ -210,6 +210,43 @@ class IdTokenTest(unittest.TestCase):
         self.assertEqual(oidc.check_id_token(make_token(claims(exp=clock[0] + 300, iat=clock[0]), {"kid": "k2"}),
                                              self.provider, CLIENT, "n-1", clock[0])["sub"], "u-1")
 
+    def test_numeric_dates_out_of_range_are_refused(self):
+        for name, value in (("exp", 10**310), ("iat", -(10**13)), ("nbf", 10**12), ("exp", 1e300)):
+            with self.subTest(f"{name} {value}"), self.assertRaises(SignInError):
+                self.check(make_token(claims(**{name: value})))
+
+    def test_an_error_status_is_not_a_configuration(self):
+        def refused(url, data=None, headers=None):
+            raise oidc.ProviderRefused(url, 503, self.fake(url))  # a good-looking body on a 503
+        provider = Provider(ISSUER, ISSUER + "/.well-known/openid-configuration", refused, lambda: NOW)
+        with self.assertLogs("quotalens.server.oidc", "ERROR"), self.assertRaises(SignInError):
+            provider.endpoints()
+
+    def test_fetch_json_raises_on_an_error_status_with_the_body(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"error": "unavailable"}' if self.path == "/json" else b"<html>down</html>"
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with self.assertRaises(oidc.ProviderRefused) as e:
+                oidc.fetch_json(base + "/json")
+            self.assertEqual((e.exception.status, e.exception.doc), (503, {"error": "unavailable"}))
+            with self.assertRaises(oidc.ProviderRefused) as e:
+                oidc.fetch_json(base + "/html")
+            self.assertIsNone(e.exception.doc)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_a_cut_off_answer_is_a_sign_in_error(self):
         def cut(url, data=None, headers=None):
             raise http.client.IncompleteRead(b"{")
@@ -335,6 +372,19 @@ class SignInTest(unittest.TestCase):
         self.fake.token_error = "invalid_grant"
         with self.assertLogs("quotalens.server.oidc", "WARNING"), self.assertRaises(SignInError):
             self.signin.finish(state, state, "code-1")
+
+    def test_a_refused_code_sent_as_an_error_status(self):
+        state, _ = self.begin()
+        original = self.fake.__call__
+
+        def fetch(url, data=None, headers=None):
+            if url.endswith("/token"):
+                raise oidc.ProviderRefused(url, 400, {"error": "invalid_grant"})
+            return original(url, data, headers)
+        self.signin._fetch = fetch
+        with self.assertLogs("quotalens.server.oidc", "WARNING") as logs, self.assertRaises(SignInError):
+            self.signin.finish(state, state, "code-1")
+        self.assertIn("invalid_grant", "\n".join(logs.output))
 
     def test_an_unreachable_provider(self):
         signin = SignIn(config(), fetch=self.unreachable, clock=lambda: NOW)
