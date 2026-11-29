@@ -31,6 +31,11 @@ class WatcherConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=env):
                 Config.from_env(env)
 
+    def test_account_directory_and_codex_settings(self):
+        config = Config.from_env({**GOOD, "QUOTALENS_ACCOUNTS_DIR": "/srv/q", "QUOTALENS_CODEX": "/opt/codex"})
+        self.assertEqual((config.accounts_dir, config.codex), ("/srv/q", "/opt/codex"))
+        self.assertEqual((Config.from_env(GOOD).accounts_dir, Config.from_env(GOOD).codex), ("/accounts", "codex"))
+
     def test_no_reader_yet_sends_nothing(self):
         config = Config.from_env({**GOOD, "QUOTALENS_ACCOUNTS": "claude:work"})
         with self.assertLogs("quotalens.watcher", "INFO"):

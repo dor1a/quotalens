@@ -271,6 +271,12 @@ class PageTest(unittest.TestCase):
         self.assertIn('<div class="tile-num">3</div><div class="tile-label">Reset passes</div>', html)
         self.assertEqual(html.count("reset pass"), 3)  # the reading that says nothing shows nothing
 
+    def test_a_failed_read_after_good_numbers_says_when_it_was_tried(self):
+        r = Reading("codex", "home", NOW - dt.timedelta(hours=1), (Window("primary", 5),), error="down",
+                    tried_at=NOW - dt.timedelta(minutes=2))
+        self.assertIn("read 1h 00m ago · last tried 2m ago", page.render([r], NOW, None, "dev"))
+        self.assertIn("1시간 0분 전에 읽음 · 마지막 시도 2분 전", page.render([r], NOW, None, "dev", lang="ko"))
+
     def test_claude_and_codex_get_their_own_sections(self):
         html = page.render([Reading("codex", "home", NOW), Reading("claude", "work", NOW)], NOW, None, "dev")
         claude, codex = html.index('id="claude"'), html.index('id="codex"')

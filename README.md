@@ -7,7 +7,7 @@
 </div>
 
 > [!NOTE]
-> Work in progress. The server, the page and its sign-in are built; reading the limits comes next. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
+> Work in progress. The server, the page, its sign-in and the Codex reader are built; the Claude reader comes next. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
 
 ## What it will do
 
@@ -27,6 +27,16 @@ quotalens asks the official tools the same question a person asks them, and read
 | Codex | `account/rateLimits/read` | `codex app-server`, signed in with the account's own login |
 
 It never copies a token out of a tool or calls the services' endpoints on its own, and it reads no more often than the plan's interval (30 minutes by default).
+
+## Signing accounts in
+
+List the accounts in `QUOTALENS_ACCOUNTS` (`codex:work,codex:home`), then sign each one in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine.
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm watcher login codex work
+```
+
+Codex prints a link and a one-time code. Open the link on any device, sign in to the account to watch and enter the code; the command finishes on its own. Until an account is signed in, the page shows it with the command to run. Claude accounts follow with the Claude reader.
 
 ## Signing in to the page
 

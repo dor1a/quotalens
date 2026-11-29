@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -57,12 +58,18 @@ class Store:
         log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, reason, aside)
 
     def put(self, reading: Reading) -> bool:
-        """Keep the reading unless the account already has a later one. Returns whether it was
-        kept. Raises OSError when the file cannot be written; nothing changes then."""
+        """Keep the reading unless the account was already read or tried later. Returns
+        whether it was kept. A failed read that brings no numbers keeps the numbers and the time
+        of the reading before, takes its error and remembers when it was tried, so the page shows
+        the last good numbers and a late good reading cannot clear a newer failure. Raises
+        OSError when the file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(reading.key)
-            if current is not None and current.read_at > reading.read_at:
+            if current is not None and reading.read_at < max(current.read_at, current.tried_at or current.read_at):
                 return False
+            failed = reading.error and not reading.windows and reading.reset_passes is None
+            if failed and current is not None:
+                reading = dataclasses.replace(current, error=reading.error, tried_at=reading.read_at)
             readings = {**self._readings, reading.key: reading}
             self._save(readings)
             self._readings = readings

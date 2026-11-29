@@ -1,4 +1,5 @@
-"""python -m quotalens.watcher [--once]: read the accounts every interval until stopped."""
+"""python -m quotalens.watcher [--once]: read the accounts every interval until stopped.
+python -m quotalens.watcher login <service> <name>: sign one account in, once, into its own directory."""
 
 import argparse
 import logging
@@ -8,7 +9,8 @@ import sys
 import threading
 
 from .. import __version__
-from . import Config, run_once
+from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, SERVICES
+from . import ACCOUNTS_DIR, Account, Config, account_home, run_once
 
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
@@ -16,7 +18,13 @@ STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="quotalens-watcher")
     parser.add_argument("--once", action="store_true", help="read every account once and exit")
+    commands = parser.add_subparsers(dest="command")
+    login = commands.add_parser("login", help="sign one account in, once, into its own directory")
+    login.add_argument("service", choices=SERVICES)
+    login.add_argument("name", help=ACCOUNT_RULE)
     args = parser.parse_args(argv)
+    if args.command == "login":
+        return sign_in(args.service, args.name)
     if not args.once:
         # Blocked from here and taken with sigwait below. A SIGTERM that comes before this line
         # is lost when this process is PID 1 (the kernel drops a signal left at its default
@@ -51,6 +59,33 @@ def main(argv: list[str] | None = None) -> int:
     stop.set()
     worker.join()
     return 0
+
+
+def sign_in(service: str, name: str) -> int:
+    """Runs the service's own sign-in for one account with that account's directory, in the
+    foreground, so its prompt (a link and a one-time code) shows in this terminal."""
+    if not ACCOUNT_NAME.fullmatch(name):
+        print(f"bad account name {name!r}: {ACCOUNT_RULE}", file=sys.stderr)
+        return 2
+    if service != "codex":
+        print("signing in to Claude comes with the Claude reader (M2)", file=sys.stderr)
+        return 2
+    home = account_home(os.environ.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR, Account(service, name))
+    try:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        home.chmod(0o700)  # mkdir leaves a directory that already exists as it was
+    except OSError as e:
+        print(f"cannot make {home}: {e.strerror or e}", file=sys.stderr)
+        return 1
+    binary = os.environ.get("QUOTALENS_CODEX") or "codex"
+    print(f"Signing {service}/{name} in with its own directory {home}.", flush=True)
+    # Device-code sign-in: Codex prints a link and a one-time code; there is no browser here.
+    try:
+        os.execvpe(binary, [binary, "login", "--device-auth"], {**os.environ, "CODEX_HOME": str(home)})
+    except OSError as e:
+        print(f"cannot run {binary}: {e.strerror or e}", file=sys.stderr)
+        return 1
+    return 0  # not reached: exec replaces this process
 
 
 if __name__ == "__main__":

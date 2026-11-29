@@ -13,6 +13,7 @@ WINDOW_NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
 MAX_WINDOWS = 16
 MAX_ERROR = 300
 MAX_RESET_PASSES = 1000
+MAX_USED_PERCENT = 1000  # Codex documents that a window's share can go past 100
 # Far enough from datetime's own limits that any time zone can show a time in range.
 EARLIEST = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
 LATEST = dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc)
@@ -72,8 +73,8 @@ class Window:
             raise ValueError(f"bad window name: {self.name!r}")
         if isinstance(self.used_percent, bool) or not isinstance(self.used_percent, (int, float)):
             raise ValueError(f"used_percent is not a number: {self.used_percent!r}")
-        if not 0 <= self.used_percent <= 100:
-            raise ValueError(f"used_percent out of 0..100: {self.used_percent!r}")
+        if not 0 <= self.used_percent <= MAX_USED_PERCENT:
+            raise ValueError(f"used_percent out of 0..{MAX_USED_PERCENT}: {self.used_percent!r}")
         object.__setattr__(self, "resets_at", _utc(self.resets_at, "resets_at"))
         if self.length_minutes is not None and (
                 isinstance(self.length_minutes, bool) or not isinstance(self.length_minutes, int)
@@ -99,7 +100,8 @@ class Reading:
     """The latest reading of one account. `error` is why the last read failed, with the
     windows of the last good one kept. `reset_passes` is how many limit resets the account
     can still use (Codex's rate limit reset credits), None when the service does not say;
-    `reset_passes_expire_at` is when the first of them runs out."""
+    `reset_passes_expire_at` is when the first of them runs out. `tried_at` is when a read last
+    failed after this one, so the server can tell the latest attempt from the last good data."""
 
     service: str
     account: str
@@ -109,6 +111,7 @@ class Reading:
     login_expires_at: dt.datetime | None = None
     reset_passes: int | None = None
     reset_passes_expire_at: dt.datetime | None = None
+    tried_at: dt.datetime | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.service, str) or self.service not in SERVICES:
@@ -119,6 +122,7 @@ class Reading:
         object.__setattr__(self, "login_expires_at", _utc(self.login_expires_at, "login_expires_at"))
         object.__setattr__(self, "reset_passes_expire_at",
                            _utc(self.reset_passes_expire_at, "reset_passes_expire_at"))
+        object.__setattr__(self, "tried_at", _utc(self.tried_at, "tried_at"))
         if self.reset_passes is not None and (
                 isinstance(self.reset_passes, bool) or not isinstance(self.reset_passes, int)
                 or not 0 <= self.reset_passes <= MAX_RESET_PASSES):
@@ -144,7 +148,7 @@ class Reading:
         return {"service": self.service, "account": self.account, "read_at": _text(self.read_at),
                 "windows": [w.to_json() for w in self.windows], "error": self.error,
                 "login_expires_at": _text(self.login_expires_at), "reset_passes": self.reset_passes,
-                "reset_passes_expire_at": _text(self.reset_passes_expire_at)}
+                "reset_passes_expire_at": _text(self.reset_passes_expire_at), "tried_at": _text(self.tried_at)}
 
     @classmethod
     def from_json(cls, data: object) -> Reading:
@@ -161,6 +165,6 @@ class Reading:
             return cls(data["service"], data["account"], read_at,
                        tuple(Window.from_json(w) for w in windows), data.get("error", ""),
                        _time(data.get("login_expires_at")), data.get("reset_passes"),
-                       _time(data.get("reset_passes_expire_at")))
+                       _time(data.get("reset_passes_expire_at")), _time(data.get("tried_at")))
         except KeyError as e:
             raise ValueError(f"missing field: {e.args[0]}") from None

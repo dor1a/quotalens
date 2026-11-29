@@ -26,7 +26,7 @@ class ReadingTest(unittest.TestCase):
     def test_bad_readings_are_refused(self):
         bad = [reading(service="gemini"), reading(account="Work"), reading(account="a" * 41),
                reading(read_at="2026-11-26T13:00:00"), reading(read_at=None),
-               reading(windows=[{"name": "five_hour", "used_percent": 101}]),
+               reading(windows=[{"name": "five_hour", "used_percent": 1001}]),
                reading(windows=[{"name": "five_hour", "used_percent": float("nan")}]),
                reading(windows=[{"name": "five_hour", "used_percent": True}]),
                reading(windows=[{"name": "five hour", "used_percent": 1}]),
@@ -82,6 +82,11 @@ if __name__ == "__main__":
 
 
 class ResetPassTest(unittest.TestCase):
+    def test_tried_at_round_trips(self):
+        when = dt.datetime(2026, 11, 30, 1, tzinfo=dt.timezone.utc)
+        r = Reading("codex", "home", when, error="down", tried_at=when + dt.timedelta(minutes=5))
+        self.assertEqual(Reading.from_json(r.to_json()).tried_at, when + dt.timedelta(minutes=5))
+
     def test_reset_passes_round_trip_and_limits(self):
         when = dt.datetime(2026, 11, 30, 1, tzinfo=dt.timezone.utc)
         r = Reading("codex", "home", when, reset_passes=3, reset_passes_expire_at=when)
@@ -91,4 +96,7 @@ class ResetPassTest(unittest.TestCase):
         for bad in (-1, 1001, True, 2.0, "2"):
             with self.subTest(bad), self.assertRaises(ValueError):
                 Reading("codex", "home", when, reset_passes=bad)
+
+    def test_a_share_past_the_whole_limit_is_kept(self):
+        self.assertEqual(Window("primary", 112).used_percent, 112)
 

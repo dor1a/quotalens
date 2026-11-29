@@ -100,6 +100,44 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(store.put(Reading("codex", "home", NOW - dt.timedelta(hours=1), (Window("primary", 10),))))
         self.assertEqual(store.all()[0].windows[0].used_percent, 50)
 
+    def test_a_failed_read_keeps_the_last_good_numbers(self):
+        store = Store(self.path)
+        good = Reading("codex", "home", NOW, (Window("primary", 50),), reset_passes=2)
+        store.put(good)
+        later = NOW + dt.timedelta(minutes=30)
+        self.assertTrue(store.put(Reading("codex", "home", later, error="codex app-server did not answer")))
+        kept = Store(self.path).all()[0]
+        self.assertEqual((kept.windows, kept.read_at, kept.reset_passes), (good.windows, NOW, 2))
+        self.assertEqual(kept.error, "codex app-server did not answer")
+        # The next good read clears the error.
+        store.put(Reading("codex", "home", later + dt.timedelta(minutes=30), (Window("primary", 60),)))
+        self.assertEqual(store.all()[0].error, "")
+        # A late good reading older than the failure does not clear it.
+        store.put(Reading("codex", "late", NOW, (Window("primary", 5),)))
+        store.put(Reading("codex", "late", NOW + dt.timedelta(minutes=20), error="down"))
+        self.assertFalse(store.put(Reading("codex", "late", NOW + dt.timedelta(minutes=10), (Window("primary", 6),))))
+        late = [r for r in store.all() if r.account == "late"][0]
+        self.assertEqual((late.error, late.windows[0].used_percent, late.tried_at),
+                         ("down", 5, NOW + dt.timedelta(minutes=20)))
+        # Within one second too: a success started before a failure is refused.
+        base = NOW + dt.timedelta(hours=2)
+        store.put(Reading("codex", "subsec", base, (Window("primary", 5),)))
+        store.put(Reading("codex", "subsec", base + dt.timedelta(microseconds=900000), error="down"))
+        self.assertFalse(store.put(Reading("codex", "subsec", base + dt.timedelta(microseconds=100000),
+                                           (Window("primary", 9),))))
+        # A failure takes only its error and time; the sign-in end stays as last read.
+        store.put(Reading("codex", "login", NOW, (Window("primary", 5),), login_expires_at=NOW + dt.timedelta(days=9)))
+        store.put(Reading("codex", "login", later, error="down", login_expires_at=NOW + dt.timedelta(days=1)))
+        self.assertEqual([r.login_expires_at for r in store.all() if r.account == "login"], [NOW + dt.timedelta(days=9)])
+        # Reset passes alone are numbers too.
+        store.put(Reading("codex", "passes", NOW, reset_passes=2, reset_passes_expire_at=later))
+        store.put(Reading("codex", "passes", later, error="down"))
+        passes = [r for r in store.all() if r.account == "passes"][0]
+        self.assertEqual((passes.reset_passes, passes.reset_passes_expire_at, passes.read_at), (2, later, NOW))
+        # With nothing before, the failed read is kept as it came.
+        store.put(Reading("codex", "new", later, error="not signed in"))
+        self.assertEqual([r.error for r in store.all() if r.account == "new"], ["not signed in"])
+
 
 if __name__ == "__main__":
     unittest.main()

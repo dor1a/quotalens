@@ -94,9 +94,15 @@ def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> st
     else:
         reset = tr(lang, "resets in {span} · {time}", span=_span(w.resets_at - now, lang),
                    time=_clock(w.resets_at, now, zone, lang))
-    # Rounded down, so a window shows 100% only when it is full.
-    percent = math.floor(w.used_percent)
-    width = percent // 5 * 5
+    # Rounded down, so a window shows 100% only when it is full. Codex can report more than 100;
+    # past it the number is rounded up to a hundredth, so it never reads as just full, and the
+    # bar stops.
+    if w.used_percent > 100:
+        percent = f"{math.ceil(w.used_percent * 100) / 100:g}"
+        width = 100
+    else:
+        percent = str(math.floor(w.used_percent))
+        width = int(percent) // 5 * 5
     return (f'<div class="win level-{_level(w.used_percent)}">'
             f'<div class="win-head"><span class="win-name">{escape(window_label(w, lang))}</span>'
             f'<span class="win-pct">{percent}%</span></div>'
@@ -125,7 +131,9 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
         ends = (tr(lang, "sign-in ended") if r.login_expires_at <= now
                 else tr(lang, "sign-in ends in {span}", span=_span(r.login_expires_at - now, lang)))
         pills.append(f'<span class="pill pill-warn">{escape(ends)}</span>')
-    if any(w.used_percent >= NEAR for w in r.windows):
+    if any(w.used_percent > 100 for w in r.windows):
+        pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "over limit"))}</span>')
+    elif any(w.used_percent >= NEAR for w in r.windows):
         pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "near limit"))}</span>')
     pills.append(_passes(r, now, lang))
     windows = ("".join(_window(w, now, zone, lang) for w in r.windows)
@@ -134,6 +142,8 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
         read = tr(lang, "read at {time}, ahead of this server's clock", time=_clock(r.read_at, now, zone, lang))
     else:
         read = tr(lang, "read {span} ago", span=_span(now - r.read_at, lang))
+    if r.error and r.tried_at is not None and r.tried_at > r.read_at:
+        read += " · " + tr(lang, "last tried {span} ago", span=_span(max(now - r.tried_at, dt.timedelta()), lang))
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
     return (f'<li class="row{attention}">'
             f'<div class="who"><span class="name">{escape(r.account)}</span></div>'
