@@ -105,7 +105,10 @@ def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> st
         width = int(percent) // 5 * 5
     return (f'<div class="win level-{_level(w.used_percent)}">'
             f'<div class="win-head"><span class="win-name">{escape(window_label(w, lang))}</span>'
-            f'<span class="win-pct">{percent}%</span></div>'
+            # "used" is spelled out: Codex's own /status shows the remaining share, so a bare
+            # number reads the wrong way round next to it.
+            f'<span class="win-val"><span class="win-pct">{percent}%</span>'
+            f'<span class="win-used">{escape(tr(lang, "used"))}</span></span></div>'
             f'<div class="bar" role="img" aria-label="{escape(tr(lang, "{percent}% used", percent=percent))}">'
             f'<span class="w-{width}"></span></div>'
             f'<div class="win-reset mono">{escape(reset)}</div></div>')

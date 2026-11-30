@@ -119,6 +119,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .win-head { display: flex; align-items: baseline; justify-content: space-between; }
 .win-name { color: var(--ink-2); font-weight: 600; }
 .win-pct { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.win-used { margin-left: 4px; font-size: 12px; color: var(--ink-2); }
 .level-warn .win-pct { color: var(--warn); }
 .level-danger .win-pct { color: var(--danger); }
 .bar { height: 6px; border-radius: 999px; background: var(--panel-2); overflow: hidden; margin: 4px 0; }

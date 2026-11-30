@@ -31,6 +31,7 @@ KO = {
     "Status": "상태",
     "No windows in this reading.": "이 읽기에는 창이 없어요.",
     "{percent}% used": "{percent}% 사용",
+    "used": "사용",
     "reset time unknown": "리셋 시각 모름",
     "reset at {time}, waiting for a new reading": "{time}에 리셋됨, 새 값을 기다리는 중",
     "resets in {span} · {time}": "{span} 뒤 리셋 · {time}",

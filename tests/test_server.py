@@ -232,6 +232,13 @@ class PageTest(unittest.TestCase):
         self.assertIn('class="w-95"', html)
         self.assertNotIn("100%", html)
 
+    def test_percent_says_it_is_the_used_share(self):
+        r = Reading("codex", "home", NOW, (Window("primary", 75),))
+        self.assertIn('<span class="win-pct">75%</span><span class="win-used">used</span>',
+                      page.render([r], NOW, None, "dev"))
+        self.assertIn('<span class="win-pct">75%</span><span class="win-used">사용</span>',
+                      page.render([r], NOW, None, "dev", lang="ko"))
+
     def test_a_reset_in_the_past_waits_for_a_new_reading(self):
         r = Reading("codex", "home", NOW, (Window("primary", 100, NOW - dt.timedelta(minutes=1)),))
         self.assertIn("waiting for a new reading", page.render([r], NOW, None, "dev"))
