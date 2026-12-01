@@ -52,6 +52,10 @@ FAKE = textwrap.dedent('''\
         log.write(json.dumps({"child": child.pid}) + "\\n")
         log.flush()
         time.sleep(60)
+    if mode == "leave_child":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        log.write(json.dumps({"child": child.pid}) + "\\n")
+        log.flush()
     if mode == "crash":
         sys.stderr.write("first line\\nboom: sk-ant-0123456789abcdefghijklmnopqrstuvwxyz\\n\\n")
         sys.exit(1)
@@ -97,6 +101,8 @@ FAKE = textwrap.dedent('''\
     if mode != "no_report":
         assistant["usage_report"] = report
     out(assistant)
+    if mode == "two_reports":
+        out(assistant)
     results = {"ok": [free_result()], "spent": [free_result(num_turns=1, total_cost_usd=0.01)],
                "no_turns": [{k: v for k, v in free_result().items() if k != "num_turns"}],
                "api_time": [free_result(duration_api_ms=120)],
@@ -104,6 +110,9 @@ FAKE = textwrap.dedent('''\
                "no_usage": [{k: v for k, v in free_result().items() if k != "usage"}],
                "web": [free_result(usage={**free_result()["usage"], "server_tool_use": {"web_search_requests": 1}})],
                "two_spent_first": [free_result(num_turns=1), free_result()],
+               "empty_usage": [free_result(usage={})],
+               "thinking": [free_result(usage={**free_result()["usage"], "output_tokens_details": {"thinking_tokens": 9}})],
+               "huge_turns": [free_result(num_turns=10**400)],
                "two_free": [free_result(), free_result()],
                "is_error": [free_result(is_error=True, subtype="error_during_execution",
                                         result="Not logged in · Please run /login")],
@@ -142,9 +151,11 @@ class ClaudeReadTest(unittest.TestCase):
         self.home.mkdir(parents=True)
         (self.home / ".credentials.json").write_text("{}")
         claude._spending.clear()
+        claude._unverified.clear()
 
     def tearDown(self):
         claude._spending.clear()
+        claude._unverified.clear()
         self.dir.cleanup()
 
     def read(self, mode, timeout=20, name="work", home=None, **env):
@@ -224,7 +235,9 @@ class ClaudeReadTest(unittest.TestCase):
         self.addCleanup(claude.log.removeHandler, handler)
         self.addCleanup(claude.log.setLevel, claude.log.level)
         claude.log.setLevel(logging.DEBUG)
+        cases["two_reports"] = "more than one usage report"
         for mode, pattern in cases.items():
+            claude._unverified.clear()
             with self.subTest(mode), self.assertRaisesRegex(claude.ClaudeError, pattern) as caught:
                 self.read(mode)
             self.assertNotIn("sk-ant", str(caught.exception))
@@ -235,7 +248,7 @@ class ClaudeReadTest(unittest.TestCase):
 
     def test_a_run_that_spends_stops_the_account(self):
         for mode in ("spent", "no_turns", "api_time", "cache", "no_usage", "web", "two_spent_first",
-                     "model_reply", "assistant_tokens"):
+                     "model_reply", "assistant_tokens", "empty_usage", "thinking", "huge_turns"):
             claude._spending.clear()
             self.log.unlink(missing_ok=True)
             with self.subTest(mode):
@@ -247,6 +260,42 @@ class ClaudeReadTest(unittest.TestCase):
                     self.read("ok")
                 self.assertEqual(len(self.runs()), 1)
                 self.assertEqual(len(self.read("ok", name="home").windows), 3)
+
+    def test_runs_without_a_result_stop_the_account_after_a_few_in_a_row(self):
+        for mode in ("no_result", "crash"):
+            with self.assertLogs("quotalens.watcher.claude", "WARNING"), self.assertRaises(claude.ClaudeError):
+                self.read(mode)
+        self.assertEqual(len(self.read("ok").windows), 3)  # a run with a result starts the count again
+        for _ in range(claude.MAX_UNVERIFIED - 1):
+            with self.assertLogs("quotalens.watcher.claude", "WARNING"), \
+                    self.assertRaisesRegex(claude.ClaudeError, "without a usable result"):
+                self.read("no_result")
+        with self.assertLogs("quotalens.watcher.claude", "ERROR"), \
+                self.assertRaisesRegex(claude.ClaudeError, "in a row ended without showing"):
+            self.read("no_result")
+        runs = len(self.runs())
+        with self.assertRaisesRegex(claude.ClaudeError, "in a row ended without showing"):
+            self.read("ok")
+        self.assertEqual(len(self.runs()), runs)
+
+    def test_a_child_that_keeps_the_output_after_the_cli_ends_is_killed(self):
+        started = time.monotonic()
+        self.assertEqual(len(self.read("leave_child", timeout=6).windows), 3)
+        self.assertLess(time.monotonic() - started, 3)
+        child = next(run["child"] for run in self.runs() if "child" in run)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and alive(child):
+            time.sleep(0.05)
+        self.assertFalse(alive(child))
+
+    def test_a_relative_path_to_the_cli(self):
+        before = os.getcwd()
+        os.chdir(self.dir.name)
+        try:
+            with mock.patch.dict(os.environ, {"FAKE_MODE": "ok", "FAKE_LOG": str(self.log)}):
+                self.assertEqual(len(claude.read("work", self.home, ["./claude"], NOW).windows), 3)
+        finally:
+            os.chdir(before)
 
     def test_a_timed_out_run_is_still_checked_for_spending(self):
         with self.assertLogs("quotalens.watcher.claude", "ERROR"), \
@@ -282,10 +331,15 @@ class ClaudeReadTest(unittest.TestCase):
             claude.read("work", self.home, ["/nonexistent/claude"], NOW)
 
 
-def row(kind, percent=10, group=None, model=None, surface=None, resets_at="2026-12-02T11:00:00+00:00"):
+def row(kind, percent=10, group="other", model=None, surface=None, resets_at="2026-12-02T11:00:00+00:00"):
     scope = {"model": {"display_name": model} if model else None,
              "surface": {"display_name": surface} if surface else None} if model or surface else None
-    return {"kind": kind, "group": group, "percent": percent, "resets_at": resets_at, "scope": scope}
+    return {"kind": kind, "group": group, "percent": percent, "resets_at": resets_at, "scope": scope,
+            "severity": "normal", "is_active": True}
+
+
+def without(r, key):
+    return {k: v for k, v in r.items() if k != key}
 
 
 class ToWindowsTest(unittest.TestCase):
@@ -319,10 +373,11 @@ class ToWindowsTest(unittest.TestCase):
         self.assertEqual(w[1].resets_at, None)
         self.assertEqual(w[2].resets_at, dt.datetime(2026, 12, 2, 11, tzinfo=dt.timezone.utc))
 
-    def test_a_full_reading_stops_but_every_row_is_checked(self):
-        self.assertEqual(len(claude.to_windows([row(f"kind_{i}") for i in range(MAX_WINDOWS + 5)])), MAX_WINDOWS)
-        with self.assertRaises(ValueError):
-            claude.to_windows([row(f"kind_{i}") for i in range(MAX_WINDOWS)] + [None])
+    def test_more_rows_than_a_reading_holds_fail_the_read(self):
+        self.assertEqual(len(claude.to_windows([row(f"kind_{i}") for i in range(MAX_WINDOWS)])), MAX_WINDOWS)
+        for extra in (row("one_more"), None):
+            with self.subTest(extra), self.assertRaises(ValueError):
+                claude.to_windows([row(f"kind_{i}") for i in range(MAX_WINDOWS)] + [extra])
 
     def test_malformed_rows_fail_the_read(self):
         bad_rows = [None, {"percent": 1}, {"kind": "", "percent": 1}, row("session", percent=True),
@@ -330,7 +385,9 @@ class ToWindowsTest(unittest.TestCase):
                     {**row("session"), "scope": "x"}, {**row("session"), "scope": {"model": "Fable"}},
                     {**row("session"), "scope": {"model": {"display_name": 5}}}, row("session", resets_at="garbage"),
                     row("session", resets_at="2026-12-02T11:00:00"), row("session", resets_at=1764000000),
-                    row("session", resets_at="0001-01-01T00:00:00+00:00")]
+                    row("session", resets_at="0001-01-01T00:00:00+00:00"), row("session", group=None),
+                    {**row("session"), "severity": 123}, {**row("session"), "is_active": "false"},
+                    row("session", percent=10**400)] + [without(row("session"), k) for k in claude.ROW_FIELDS]
         for bad in bad_rows:
             with self.subTest(bad), self.assertRaises(ValueError):
                 claude.to_windows([row("weekly_all"), bad])
@@ -345,11 +402,14 @@ class SpentTest(unittest.TestCase):
 
     def test_spent(self):
         self.assertFalse(claude.spent(self.FREE))
+        self.assertFalse(claude.spent({**self.FREE, "usage": {**self.FREE["usage"], "input_tokens": 0}}))
         for change in ({"num_turns": 1}, {"num_turns": None}, {"num_turns": "0"}, {"total_cost_usd": 0.001},
                        {"total_cost_usd": None}, {"duration_api_ms": 5}, {"duration_api_ms": None},
                        {"usage": {"input_tokens": 3}}, {"usage": {"cache_creation_input_tokens": 1}},
                        {"usage": {"server_tool_use": {"web_fetch_requests": 1}}}, {"usage": {"output_tokens": "0"}},
-                       {"usage": None}):
+                       {"usage": None}, {"usage": {}}, {"usage": {"input_tokens": 0}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "output_tokens_details": {"thinking_tokens": 9}}},
+                       {"num_turns": 10**400}):
             with self.subTest(change):
                 self.assertTrue(claude.spent({**self.FREE, **change}))
         self.assertTrue(claude.spent({}))
@@ -393,6 +453,24 @@ class LoginTest(unittest.TestCase):
                                 for line in done.stdout.splitlines()), done.stdout)
             self.assertIn("KEY [] TOKEN []", done.stdout)
             self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+            relative = subprocess.run([sys.executable, "-m", "quotalens.watcher", "login", "claude", "work"],
+                                      capture_output=True, text=True, timeout=20, cwd=root,
+                                      env={**os.environ, "QUOTALENS_ACCOUNTS_DIR": ".", "QUOTALENS_CLAUDE": "./bin/claude",
+                                           "PYTHONPATH": os.pathsep.join(sys.path)})
+            self.assertEqual(relative.returncode, 0, relative.stderr)
+            self.assertIn("ARGS auth login", relative.stdout)
+            other = Path(root) / "claude" / "other"
+            other.mkdir(mode=0o755)
+            other.chmod(0o755)
+            (Path(root) / "claude" / "link").symlink_to(other)
+            linked = subprocess.run([sys.executable, "-m", "quotalens.watcher", "login", "claude", "link"],
+                                    capture_output=True, text=True, timeout=20, cwd=root,
+                                    env={**os.environ, "QUOTALENS_ACCOUNTS_DIR": ".", "QUOTALENS_CLAUDE": str(fake),
+                                         "PYTHONPATH": os.pathsep.join(sys.path)})
+            self.assertEqual(linked.returncode, 1)
+            self.assertIn("is a link", linked.stderr)
+            self.assertNotIn("ARGS", linked.stdout)
+            self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o755)
 
 
 if __name__ == "__main__":

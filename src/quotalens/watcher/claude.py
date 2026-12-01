@@ -41,6 +41,9 @@ MAX_OUTPUT = 16 * 1024 * 1024  # bytes of stdout read from one run
 MAX_STDERR = 64 * 1024  # bytes of stderr kept
 CHUNK = 64 * 1024
 MAX_NAME = 40  # characters in a window name (reading.WINDOW_NAME)
+MAX_NUMBER = 10**15  # bigger numbers are not a share, a count or a time this reads
+MAX_UNVERIFIED = 3  # runs in a row without a result before an account stops being read
+ROW_FIELDS = ("kind", "group", "percent", "resets_at", "severity", "is_active")  # SDKUsageReport, required
 FIVE_HOURS, WEEK = 300, 7 * 24 * 60
 SLUG = re.compile(r"[^a-z0-9]+")
 TOKENISH = re.compile(r"[A-Za-z0-9_\-.+/=]{24,}")  # long runs that could be a key or token, kept out of logs
@@ -55,11 +58,15 @@ MESSAGE = (json.dumps({"type": "user", "message": {"role": "user", "content": "/
 # it /usage answers at once without fetching the plan's usage.
 FOREIGN_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDE_CONFIG_DIR", "AWS_BEARER_TOKEN_BEDROCK")
 SPENT = "a usage read made a model request, so quotalens stopped reading this account until the watcher restarts"
+UNVERIFIED = (f"{MAX_UNVERIFIED} usage reads in a row ended without showing they made no model request, so "
+              "quotalens stopped reading this account until the watcher restarts; see the watcher log")
 LOGIN_WORDS = re.compile(r"log ?in|logged out|sign ?in|/login|auth", re.IGNORECASE)
 
-# Accounts whose run spent anything, or whose result could not show it did not. Kept for the life of the
-# process: a read that costs the limits it watches is not run again on a timer.
-_spending: set[str] = set()
+# Accounts no longer read, with the reason shown for them: a run spent the limits, a result could
+# not show it did not, or MAX_UNVERIFIED runs in a row ended without a result. Kept for the life of
+# the process: a read that may cost the limits it watches is not run again on a timer.
+_spending: dict[str, str] = {}
+_unverified: dict[str, int] = {}  # runs in a row without a result, per account
 
 
 class ClaudeError(Exception):
@@ -109,6 +116,33 @@ def _descendants(root: int) -> list[int]:
     return found
 
 
+def _pipe_holders(inodes: set[int]) -> list[int]:
+    """Processes other than this one that hold one of the given pipes open, found through
+    /proc/<pid>/fd. Linux only; elsewhere none."""
+    targets = {f"pipe:[{inode}]" for inode in inodes}
+    me = os.getpid()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == me:
+            continue
+        try:
+            fds = os.listdir(f"/proc/{entry}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{entry}/fd/{fd}") in targets:
+                    found.append(int(entry))
+                    break
+            except OSError:
+                continue
+    return found
+
+
 def _kill(pids: list[int]) -> None:
     for pid in pids:
         try:
@@ -148,6 +182,9 @@ class _Run:
 
 
 def _run(command: list[str], home: Path, timeout: float) -> _Run:
+    # The CLI starts in the account's directory, so a relative path to it is made whole first.
+    if os.sep in command[0] and not os.path.isabs(command[0]):
+        command = [os.path.abspath(command[0]), *command[1:]]
     try:
         # A session of its own makes the CLI the leader of a new process group.
         proc = subprocess.Popen(command + list(ARGS), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -158,6 +195,7 @@ def _run(command: list[str], home: Path, timeout: float) -> _Run:
     over = threading.Event()
     out = _Capture(proc.stdout, MAX_OUTPUT, over, "claude-stdout")
     err = _Capture(proc.stderr, MAX_STDERR, over, "claude-stderr")
+    inodes = {os.fstat(pipe.fileno()).st_ino for pipe in (proc.stdout, proc.stderr) if pipe is not None}
     out.start()
     err.start()
     timed_out = False
@@ -190,6 +228,12 @@ def _run(command: list[str], home: Path, timeout: float) -> _Run:
         except subprocess.TimeoutExpired:
             log.warning("claude (pid %d) did not end after SIGKILL", proc.pid)
         for capture in (out, err):
+            capture.join(timeout=min(0.2, max(end - time.monotonic(), 0.05)))
+        if out.is_alive() or err.is_alive():
+            # A process that left the CLI's group still holds its output, even after the CLI
+            # ended: found by the pipe it holds, and killed too.
+            _kill(_pipe_holders(inodes))
+        for capture in (out, err):
             capture.join(timeout=max(end - time.monotonic(), 0.05))
             if capture.is_alive():
                 log.warning("a process outside claude's group still holds its %s", capture.name)
@@ -197,45 +241,54 @@ def _run(command: list[str], home: Path, timeout: float) -> _Run:
 
 
 def _number(value: Any) -> float | None:
+    """An int or a finite float a count, a share or a cost can be; None otherwise. An int is
+    bounded before anything turns it into a float, which overflows for a huge one."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value if math.isfinite(value) else None
+    if isinstance(value, int):
+        return value if abs(value) < MAX_NUMBER else None
+    return value if math.isfinite(value) and abs(value) < MAX_NUMBER else None
 
 
 def _uses(usage: Any) -> bool:
-    """Whether a usage object counts anything: a token counter, a server tool request. A usage
-    that is not an object counts, since it cannot show nothing was used."""
+    """Whether a usage object counts anything: any token counter or server tool request, at any
+    depth (output_tokens_details.thinking_tokens). A usage that is not an object counts, since it
+    cannot show nothing was used."""
     if not isinstance(usage, dict):
         return True
     for key, value in usage.items():
-        if key.endswith("_tokens") or key.endswith("_requests"):
+        if isinstance(value, dict):
+            if _uses(value):
+                return True
+        elif key.endswith(("_tokens", "_requests")):
             n = _number(value)
             if n is None or n != 0:
                 return True
-        elif key == "server_tool_use" and _uses(value):
-            return True
     return False
 
 
 def spent(result: dict) -> bool:
     """Whether a result shows more than a local command: a turn, API time, a token or a cost.
-    One that does not say counts as spent."""
+    One that does not say, all of these and the usage's input and output counters, counts as spent."""
     if _number(result.get("num_turns")) != 0 or _number(result.get("duration_api_ms")) != 0:
         return True
     if _number(result.get("total_cost_usd")) != 0:
         return True
-    return _uses(result.get("usage"))
+    usage = result.get("usage")
+    if not isinstance(usage, dict) or not {"input_tokens", "output_tokens"} <= usage.keys():
+        return True
+    return _uses(usage)
 
 
 @dataclass
 class _Stream:
-    report: dict | None  # the assistant message that carries usage_report
+    reports: list[dict]  # the assistant messages that carry usage_report
     results: list[dict]
     model_turn: bool  # an assistant message that is not a local command's output, or that counted tokens
 
 
 def _parse(out: bytes) -> _Stream:
-    stream = _Stream(None, [], False)
+    stream = _Stream([], [], False)
     for raw in out.splitlines():
         try:
             message = json.loads(raw)
@@ -249,7 +302,7 @@ def _parse(out: bytes) -> _Stream:
             if "local_command_run" not in message or (isinstance(body, dict) and "usage" in body and _uses(body["usage"])):
                 stream.model_turn = True
             if "usage_report" in message:
-                stream.report = message
+                stream.reports.append(message)
         elif message.get("type") == "result":
             stream.results.append(message)
     return stream
@@ -321,29 +374,39 @@ def _unique(name: str, taken: set[str]) -> str:
     raise ValueError("too many limits with one name")
 
 
-def _row(row: Any) -> tuple[str, str | None, float, dt.datetime | None, str]:
-    """One row checked in full: kind, group, percent, resets_at, the scope as a name part."""
-    if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not row["kind"]:
+def _row(row: Any) -> tuple[str, str, float, dt.datetime | None, str]:
+    """One row checked in full against SDKUsageReport: every required field there and of its
+    type. Returns kind, group, percent, resets_at and the scope as a name part."""
+    if not isinstance(row, dict):
+        raise ValueError("a limit that is not an object")
+    missing = [k for k in ROW_FIELDS if k not in row]
+    if missing:
+        raise ValueError(f"a limit without {', '.join(missing)}")
+    kind, group = row["kind"], row["group"]
+    if not isinstance(kind, str) or not kind:
         raise ValueError("a limit without a kind")
-    group = row.get("group")
-    if group is not None and not isinstance(group, str):
-        raise ValueError(f"limit {row['kind']!r} has a group that is not a string")
-    percent = _number(row.get("percent"))
+    if not isinstance(group, str):
+        raise ValueError(f"limit {kind!r} has a group that is not a string")
+    if not isinstance(row["severity"], str) or not isinstance(row["is_active"], bool):
+        raise ValueError(f"limit {kind!r} has a malformed severity or is_active")
+    percent = _number(row["percent"])
     if percent is None:
-        raise ValueError(f"limit {row['kind']!r} has no percent")
-    return row["kind"], group, percent, _time(row.get("resets_at")), _scope(row)
+        raise ValueError(f"limit {kind!r} has no percent")
+    return kind, group, percent, _time(row["resets_at"]), _scope(row)
 
 
 def to_windows(limits: Any) -> tuple[Window, ...]:
     """usage_report.rate_limits.limits as windows, in the server's order. Every row is checked
     before any is used, so one malformed row fails the whole read and the last good numbers stay
-    on the page. Rows past what a reading holds are dropped after the check."""
+    on the page. More rows than a reading holds fail it the same way: none is dropped unseen."""
     if not isinstance(limits, list):
         raise ValueError("limits is not a list")
     rows = [_row(row) for row in limits]
+    if len(rows) > MAX_WINDOWS:
+        raise ValueError(f"{len(rows)} limits, more than the {MAX_WINDOWS} a reading holds")
     windows: list[Window] = []
     taken: set[str] = set()
-    for kind, group, percent, resets_at, qualifier in rows[:MAX_WINDOWS]:
+    for kind, group, percent, resets_at, qualifier in rows:
         name, length = _window_name(kind, group, qualifier)
         name = _unique(name, taken)
         taken.add(name)
@@ -361,7 +424,7 @@ def _expiry(value: Any) -> dt.datetime | None:
 def read(name: str, home: Path, command: list[str], now: dt.datetime, timeout: float = TIMEOUT) -> Reading:
     """The account's limits as one Reading. Raises ClaudeError when they cannot be read."""
     if name in _spending:
-        raise ClaudeError(SPENT)
+        raise ClaudeError(_spending[name])
     # Absolute: the CLI starts in this directory and reads CLAUDE_CONFIG_DIR from there.
     home = Path(os.path.abspath(home))
     credentials = home / ".credentials.json"  # where Claude Code keeps a claude.ai login on Linux
@@ -372,12 +435,22 @@ def read(name: str, home: Path, command: list[str], now: dt.datetime, timeout: f
     run = _run(command, home, timeout)
     stream = _parse(run.out)
     # Checked before anything else, a timed-out or failed run included: what it wrote before it
-    # stopped can show a model turn. A run that wrote nothing of the kind is retried next time.
+    # stopped can show a model turn. A run without a result cannot show it made none; it is tried
+    # again, but only MAX_UNVERIFIED times in a row.
     if stream.model_turn or any(spent(r) for r in stream.results):
-        _spending.add(name)
+        _spending[name] = SPENT
         log.error("claude/%s: the /usage run spent the account's limits or could not show it did not: %s", name,
                   text([{k: r.get(k) for k in ("num_turns", "duration_api_ms", "total_cost_usd")} for r in stream.results]))
         raise ClaudeError(SPENT)
+    if stream.results:
+        _unverified.pop(name, None)
+    else:
+        _unverified[name] = _unverified.get(name, 0) + 1
+        if _unverified[name] >= MAX_UNVERIFIED:
+            _spending[name] = UNVERIFIED
+            log.error("claude/%s: %d runs in a row without a result; not read again until the watcher restarts",
+                      name, _unverified[name])
+            raise ClaudeError(UNVERIFIED)
     # The CLI's own words stay at DEBUG: they could carry anything, so the usual log holds only
     # what kind of failure it was.
     log.debug("claude/%s: exit %s, stderr ends: %s", name, run.code,
@@ -400,10 +473,13 @@ def read(name: str, home: Path, command: list[str], now: dt.datetime, timeout: f
         if about_login:
             raise ClaudeError(login_hint(name))
         raise ClaudeError("claude reported an error; see the watcher log")
-    if stream.report is None:
+    if not stream.reports:
         # Claude Code attaches the report only to a claude.ai login it knows the plan of.
         raise ClaudeError(f"claude sent no usage report; {login_hint(name)}")
-    usage = stream.report["usage_report"]
+    if len(stream.reports) > 1:
+        log.warning("claude/%s: %d usage reports in one run", name, len(stream.reports))
+        raise ClaudeError("claude sent more than one usage report in one run; see the watcher log")
+    usage = stream.reports[0]["usage_report"]
     rate = usage.get("rate_limits") if isinstance(usage, dict) else None
     if not isinstance(rate, dict) or rate.get("limits") is None:
         raise ClaudeError("Claude Code could not get the plan's usage this time; the next read tries again")
@@ -412,5 +488,6 @@ def read(name: str, home: Path, command: list[str], now: dt.datetime, timeout: f
     except (TypeError, ValueError) as e:
         log.warning("claude usage for %s in a shape quotalens does not read", name)
         log.debug("claude/%s: %s", name, text(e))
-        raise ClaudeError("claude sent the usage in a shape quotalens does not read") from None
+        raise ClaudeError("claude sent the usage in a shape quotalens does not read; check the watcher log and "
+                          "that the watcher runs the Claude Code version its image pins") from None
     return Reading("claude", name, now, windows, login_expires_at=_expiry(result.get("credential_expires_at")))

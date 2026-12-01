@@ -72,6 +72,12 @@ def sign_in(service: str, name: str) -> int:
     # Absolute, since the sign-in runs from inside it and is handed it as its directory.
     home = Path(os.path.abspath(account_home(os.environ.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR,
                                              Account(service, name))))
+    # A link here could point at another account's directory; signing in there would replace
+    # that account's login and change its permissions.
+    for path in (home, home.parent):
+        if path.is_symlink():
+            print(f"{path} is a link, which quotalens does not follow; make it a plain directory", file=sys.stderr)
+            return 1
     try:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         home.chmod(0o700)  # mkdir leaves a directory that already exists as it was
@@ -86,6 +92,10 @@ def sign_in(service: str, name: str) -> int:
         binary = os.environ.get("QUOTALENS_CLAUDE") or "claude"
         # No browser here either: open the link it prints elsewhere, then paste the code back.
         argv, env = [binary, "auth", "login"], claude.login_env(home)
+    # The sign-in starts in the account's directory, so a relative path to the tool is made whole first.
+    if os.sep in binary and not os.path.isabs(binary):
+        binary = os.path.abspath(binary)
+        argv[0] = binary
     print(f"Signing {service}/{name} in with its own directory {home}.", flush=True)
     try:
         os.chdir(home)
