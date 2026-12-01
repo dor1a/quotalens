@@ -1,6 +1,6 @@
 # Local development: docker compose -f deploy/compose/compose.yaml up --build
 # The page is on http://127.0.0.1:9990 (QUOTALENS_PORT). Sign each account in once:
-#   docker compose -f deploy/compose/compose.yaml run --rm watcher login codex <name>
+#   docker compose -f deploy/compose/compose.yaml run --rm watcher login <claude|codex> <name>
 name: quotalens
 
 services:

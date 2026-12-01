@@ -7,10 +7,11 @@ import os
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from .. import __version__
 from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, SERVICES
-from . import ACCOUNTS_DIR, Account, Config, account_home, run_once
+from . import ACCOUNTS_DIR, Account, Config, account_home, claude, run_once
 
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
@@ -63,25 +64,32 @@ def main(argv: list[str] | None = None) -> int:
 
 def sign_in(service: str, name: str) -> int:
     """Runs the service's own sign-in for one account with that account's directory, in the
-    foreground, so its prompt (a link and a one-time code) shows in this terminal."""
+    foreground, so its prompt shows in this terminal: Codex prints a link and a one-time code to
+    enter there; Claude prints a link and asks for the code the browser shows afterwards."""
     if not ACCOUNT_NAME.fullmatch(name):
         print(f"bad account name {name!r}: {ACCOUNT_RULE}", file=sys.stderr)
         return 2
-    if service != "codex":
-        print("signing in to Claude comes with the Claude reader (M2)", file=sys.stderr)
-        return 2
-    home = account_home(os.environ.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR, Account(service, name))
+    # Absolute, since the sign-in runs from inside it and is handed it as its directory.
+    home = Path(os.path.abspath(account_home(os.environ.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR,
+                                             Account(service, name))))
     try:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         home.chmod(0o700)  # mkdir leaves a directory that already exists as it was
     except OSError as e:
         print(f"cannot make {home}: {e.strerror or e}", file=sys.stderr)
         return 1
-    binary = os.environ.get("QUOTALENS_CODEX") or "codex"
+    if service == "codex":
+        binary = os.environ.get("QUOTALENS_CODEX") or "codex"
+        # Device-code sign-in: Codex prints a link and a one-time code; there is no browser here.
+        argv, env = [binary, "login", "--device-auth"], {**os.environ, "CODEX_HOME": str(home)}
+    else:
+        binary = os.environ.get("QUOTALENS_CLAUDE") or "claude"
+        # No browser here either: open the link it prints elsewhere, then paste the code back.
+        argv, env = [binary, "auth", "login"], claude.login_env(home)
     print(f"Signing {service}/{name} in with its own directory {home}.", flush=True)
-    # Device-code sign-in: Codex prints a link and a one-time code; there is no browser here.
     try:
-        os.execvpe(binary, [binary, "login", "--device-auth"], {**os.environ, "CODEX_HOME": str(home)})
+        os.chdir(home)
+        os.execvpe(binary, argv, env)
     except OSError as e:
         print(f"cannot run {binary}: {e.strerror or e}", file=sys.stderr)
         return 1

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Two targets from one build: "watcher" and "server" (the default, the last stage).
-# Both carry the same version. The watcher gets the official Codex CLI (M1); the Claude Agent
-# SDK comes in M2.
+# Both carry the same version. The watcher gets the official Codex CLI (M1) and Claude Code
+# CLI (M2).
 ARG TARGETARCH
 
 FROM python:3.14-slim AS base
@@ -30,11 +30,28 @@ RUN mkdir -p /opt/codex \
       --exclude=bin/codex-exec-server --exclude=bin/codex-code-mode-host --exclude=codex-resources/voice \
  && /opt/codex/bin/codex --version
 
+# Claude Code's native build from its release bucket, checked against the sums in that
+# version's manifest.json (what the official installer checks). glibc builds: the base is Debian.
+FROM python:3.14-slim AS claude-download-amd64
+ADD --checksum=sha256:a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026 \
+    https://downloads.claude.ai/claude-code-releases/2.1.332/linux-x64/claude /claude
+
+FROM python:3.14-slim AS claude-download-arm64
+ADD --checksum=sha256:50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0 \
+    https://downloads.claude.ai/claude-code-releases/2.1.332/linux-arm64/claude /claude
+
+FROM claude-download-${TARGETARCH} AS claude
+RUN install -D -m 0755 /claude /opt/claude/bin/claude \
+ && /opt/claude/bin/claude --version
+
 FROM base AS watcher
 COPY --from=codex /opt/codex /opt/codex
+COPY --from=claude /opt/claude /opt/claude
 RUN mkdir -p /accounts && chown 65532:65532 /accounts
-ENV PATH=/opt/codex/bin:${PATH} \
+# DISABLE_AUTOUPDATER: the CLI is pinned above; claude.py sets it for every run as well.
+ENV PATH=/opt/claude/bin:/opt/codex/bin:${PATH} \
     HOME=/accounts \
+    DISABLE_AUTOUPDATER=1 \
     QUOTALENS_ACCOUNTS_DIR=/accounts
 VOLUME /accounts
 USER 65532:65532

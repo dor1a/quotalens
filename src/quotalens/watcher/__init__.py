@@ -1,5 +1,6 @@
 """The watcher: reads each account's limits through the official tools and sends them to the
-server. Codex accounts are read through `codex app-server` (codex.py); Claude comes in M2."""
+server. Codex accounts are read through `codex app-server` (codex.py), Claude accounts through
+Claude Code's own `/usage` report (claude.py)."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 
 from .. import __version__
 from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, MAX_ERROR, SERVICES, Reading
-from . import codex
+from . import claude, codex
 
 log = logging.getLogger(__name__)
 DEFAULT_INTERVAL = 1800  # PLAN P2
@@ -39,6 +40,7 @@ class Config:
     accounts: tuple[Account, ...]
     accounts_dir: str = ACCOUNTS_DIR
     codex: str = "codex"  # the Codex CLI
+    claude: str = "claude"  # the Claude Code CLI
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -52,7 +54,8 @@ class Config:
         if not raw.isascii() or not raw.isdigit() or not MIN_INTERVAL <= int(raw) <= MAX_INTERVAL:
             raise ValueError(f"QUOTALENS_INTERVAL needs {MIN_INTERVAL} to {MAX_INTERVAL} seconds, got {raw!r}")
         return cls(server, token, int(raw), parse_accounts(env.get("QUOTALENS_ACCOUNTS") or ""),
-                   env.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR, env.get("QUOTALENS_CODEX") or "codex")
+                   env.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR, env.get("QUOTALENS_CODEX") or "codex",
+                   env.get("QUOTALENS_CLAUDE") or "claude")
 
 
 def _is_base_url(text: str) -> bool:
@@ -100,17 +103,16 @@ def account_home(accounts_dir: str, account: Account) -> Path:
 
 
 def read_account(config: Config, account: Account, now: dt.datetime | None = None) -> Reading | None:
-    """One account's limits, a reading with the error when they cannot be read, or None while
-    there is no reader for its service (Claude until M2)."""
+    """One account's limits, or a reading with the error when they cannot be read."""
     # Kept to the microsecond: the server orders a failure and a late success by this time.
     when = now or dt.datetime.now(dt.timezone.utc)
-    if account.service != "codex":
-        log.info("no reader for %s yet; %s/%s is skipped", account.service, account.service, account.name)
-        return None
+    home = account_home(config.accounts_dir, account)
     try:
-        reading = codex.read(account.name, account_home(config.accounts_dir, account), [config.codex, "app-server"],
-                             __version__, when)
-    except codex.CodexError as e:
+        if account.service == "codex":
+            reading = codex.read(account.name, home, [config.codex, "app-server"], __version__, when)
+        else:
+            reading = claude.read(account.name, home, [config.claude], when)
+    except (codex.CodexError, claude.ClaudeError) as e:
         log.warning("could not read %s/%s: %s", account.service, account.name, e)
         return Reading(account.service, account.name, when, error=codex.text(e, MAX_ERROR))
     except Exception:  # one account's failure must not stop the others

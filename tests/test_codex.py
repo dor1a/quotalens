@@ -331,8 +331,6 @@ class WatcherCodexTest(unittest.TestCase):
                 r = read_account(config, Account("codex", "home"), NOW)
             self.assertEqual((r.windows, r.read_at), ((), NOW))
             self.assertIn("login codex home", r.error)
-            with self.assertLogs("quotalens.watcher", "INFO"):
-                self.assertIsNone(read_account(config, Account("claude", "work"), NOW))
             with mock.patch.object(codex, "read", side_effect=RuntimeError("boom")), \
                     self.assertLogs("quotalens.watcher", "ERROR"):
                 r = read_account(config, Account("codex", "home"), NOW)
@@ -366,7 +364,6 @@ class LoginTest(unittest.TestCase):
                                             QUOTALENS_CODEX=str(fake)).returncode, 0)
             self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
             self.assertEqual(self.run_login("codex", "Bad Name", QUOTALENS_ACCOUNTS_DIR=root).returncode, 2)
-            self.assertEqual(self.run_login("claude", "work", QUOTALENS_ACCOUNTS_DIR=root).returncode, 2)
             missing = self.run_login("codex", "x", QUOTALENS_ACCOUNTS_DIR=root, QUOTALENS_CODEX="/nonexistent/codex")
             self.assertEqual(missing.returncode, 1)
 

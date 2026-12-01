@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from quotalens.watcher import Account, Config, parse_accounts, run_once
 
@@ -36,10 +37,11 @@ class WatcherConfigTest(unittest.TestCase):
         self.assertEqual((config.accounts_dir, config.codex), ("/srv/q", "/opt/codex"))
         self.assertEqual((Config.from_env(GOOD).accounts_dir, Config.from_env(GOOD).codex), ("/accounts", "codex"))
 
-    def test_no_reader_yet_sends_nothing(self):
-        config = Config.from_env({**GOOD, "QUOTALENS_ACCOUNTS": "claude:work"})
-        with self.assertLogs("quotalens.watcher", "INFO"):
-            self.assertEqual(run_once(config), 0)
+    def test_a_failed_read_is_sent_too(self):
+        config = Config.from_env({**GOOD, "QUOTALENS_ACCOUNTS": "claude:work", "QUOTALENS_ACCOUNTS_DIR": "/nonexistent"})
+        with mock.patch("quotalens.watcher.send") as send, self.assertLogs("quotalens.watcher", "WARNING"):
+            self.assertEqual(run_once(config), 1)
+        self.assertIn("login claude work", send.call_args.args[1].error)
         self.assertEqual(parse_accounts(""), ())
         self.assertEqual(parse_accounts("  "), ())
 

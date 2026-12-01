@@ -12,7 +12,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 
 | | Claude | Codex |
 | -- | -- | -- |
-| Official way to read the limits without a person | The Agent SDK: send `/usage` as a prompt and the reply carries `usage_report` (marked experimental). `rate_limits.limits[]` has `kind`, `percent`, `resets_at` (ISO 8601), `scope`, `is_active` | `codex app-server` (JSON-RPC over stdio): `initialize`, `initialized`, then `account/rateLimits/read`. Each window has `usedPercent`, `windowDurationMins` and `resetsAt` (Unix seconds) |
+| Official way to read the limits without a person | Send `/usage` as a prompt: the assistant message that carries the report also carries `usage_report`, documented in the TypeScript Agent SDK as `SDKUsageReport` (experimental, SDK 0.3.273 and later, a claude.ai login only). `rate_limits.limits[]` has `kind`, `group`, `percent`, `resets_at` (ISO 8601), `scope` (model and surface display names), `severity`, `is_active`. The Python SDK drops the field, so the watcher reads the CLI's own stream-json (measured with CLI 2.1.332, 2026-12-01) | `codex app-server` (JSON-RPC over stdio): `initialize`, `initialized`, then `account/rateLimits/read`. Each window has `usedPercent`, `windowDurationMins` and `resetsAt` (Unix seconds) |
 | What does not work | A `claude setup-token` token: it can only make model requests, so no `usage_report` comes back | `codex exec --json`: its events carry token counts only |
 | One account apart from another | `CLAUDE_CONFIG_DIR` per account (the documentation suggests it for running several accounts side by side). On Linux the login is kept in that directory | `CODEX_HOME` per account, with `cli_auth_credentials_store = "file"` so the login is `auth.json` in that directory |
 | Signing in inside a container | `claude auth login`: copy the URL to a browser and paste the code back. No device code flow | `codex login --device-auth` (beta, turned on in the ChatGPT security settings first) |
@@ -31,7 +31,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R2 | Each account has its own sign-in, kept apart from every other account and from the machines the account is also used on |
 | R3 | A `server` stores the readings and serves a web page with all accounts |
 | R4 | Development starts with Docker Compose on one machine. Running it elsewhere comes later |
-| R5 | Python 3.14 for both the watcher and the server, in this one repository, one Dockerfile with a server target and a watcher target. The Claude Agent SDK, the official way to read Claude's limits, comes in TypeScript and Python only |
+| R5 | Python 3.14 for both the watcher and the server, in this one repository, one Dockerfile with a server target and a watcher target. The watcher runs the official CLIs (Claude Code, Codex) as they ship; no SDK package |
 | R6 | The server keeps each account's latest reading in one JSON file, written to a temporary file and moved over the old one. No database |
 | R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills. One section per service. English by default, with a round language toggle above the light and dark one for Korean. Limit windows are named by their length, as Codex's `/status` does |
 | R8 | People sign in to the page with OpenID Connect against one provider (Keycloak at work), handled in the server on the standard library: authorization code with PKCE, the ID token's RS256 signature checked against the provider's keys, access by group. Sessions live in memory for 12 hours. The health check, static files and the watcher's endpoint stay outside the sign-in |
@@ -40,11 +40,11 @@ Read from the official documentation and, where noted, from the tools' sources a
 
 | ID | Proposal | Why |
 | -- | -- | -- |
-| P1 | Read only through the official tools: the Agent SDK's `/usage` for Claude and `codex app-server` for Codex. Never take a token out of a tool or call the services' endpoints directly | Keeps to the ways the tools are meant to be used, and to the services' terms on credentials |
+| P1 | Read only through the official tools: `/usage` in the Claude Code CLI for Claude and `codex app-server` for Codex. Never take a token out of a tool or call the services' endpoints directly | Keeps to the ways the tools are meant to be used, and to the services' terms on credentials |
 | P2 | Read each account every 30 minutes by default, back off after a failure, and show the last good reading with its time | Close to a person checking now and then. The Claude usage endpoint is rate limited |
 | P3 | Store each reading as a list of windows (service, account, window name or kind, length when known, percent used, reset time, read at), not as fixed five-hour and weekly columns | The windows differ by plan and may be missing |
 | P4 | The watcher signs each account in once in its own directory (a Docker volume per account) and never copies login files from another machine | Codex rotates its refresh token, so a shared `auth.json` breaks one side |
-| P5 | Warn on the page some days before a Claude sign-in ends, from `claude auth status` | The login does not renew with use |
+| P5 | Warn on the page some days before a Claude sign-in ends, from the `credential_expires_at` that each `/usage` run reports (`claude auth status` shows the same date) | The login does not renew with use |
 | P6 | The server on the standard library (`http.server`), no web framework; HTMX when the page needs to update parts of itself | Few pages and few viewers. Nothing to keep up to date |
 | P7 | The watcher pushes readings to the server over HTTP with a shared token | The server needs nothing open toward the watcher |
 
@@ -75,7 +75,7 @@ Done when: the windows printed match `/status` in Codex for the same account.
 
 ### M2. Claude reading
 
-- The watcher asks `/usage` through the Agent SDK with the account's `CLAUDE_CONFIG_DIR` and reads `usage_report`.
+- The watcher sends `/usage` to the Claude Code CLI (print mode, stream-json both ways, no session file, no settings or MCP servers) with the account's `CLAUDE_CONFIG_DIR`, and reads `usage_report`. Sign-in by `claude auth login` into the account's volume.
 
 Done when: the windows printed match the usage panel in Claude Code for the same account, and asking `/usage` is shown not to use the account's limits (open question 1).
 
@@ -91,8 +91,8 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 
 | # | Question | Notes |
 | -- | -- | -- |
-| 1 | Does asking `/usage` through the Agent SDK count against the limits | The documentation does not say. Measure in M2 before choosing the interval |
-| 2 | What the watcher image needs for the Agent SDK | The Python SDK starts the Claude Code CLI, so the image needs both. Codex needs its CLI too |
+| 1 | Does asking `/usage` count against the limits | Answered in M2 (2026-12-01): no. The run's result had no turns, no tokens, no cost and no API time. The watcher checks this on every read and stops reading an account whose read spent anything |
+| 2 | What the watcher image needs for Claude | Answered in M2: the Claude Code CLI alone, its native Linux build checked against the release manifest. About 400 MB, like the Codex CLI |
 | 3 | Fall back to `cachedUsageUtilization` in `~/.claude.json` | No extra reads, but the format is not documented and has internal field names |
 | 4 | One watcher for all accounts or one per account | One per account keeps sign-ins further apart; one for all is simpler to run |
 | 5 | How long readings are kept, and whether the page shows history | |
@@ -100,4 +100,4 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | 7 | How a person signs in to the page | Decided: R8 |
 | 8 | "Done when" for M3 and M4 | |
 | 9 | How often the official clients read the limits on their own | The default interval (P2) should not be shorter. The cache in `~/.claude.json` did not change for 20 minutes while the usage panel was open, so the panel may read only when opened |
-| 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in the documented `usage_report`; its `extra_usage` (usage credits) is. Look at the real `usage_report` in M2. quotalens shows them and never uses them. The reading carries `reset_passes` and when the first runs out; M1 fills them from `rateLimitResetCredits` |
+| 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in `usage_report`; its `extra_usage` (usage credits) is, and on the account read in M2 it was off. quotalens shows them and never uses them. The reading carries `reset_passes` and when the first runs out; M1 fills them from `rateLimitResetCredits` |

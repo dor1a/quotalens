@@ -7,7 +7,7 @@
 </div>
 
 > [!NOTE]
-> Work in progress. The server, the page, its sign-in and the Codex reader are built; the Claude reader comes next. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
+> Work in progress. The server, the page, its sign-in and both readers are built; putting the readings on the page comes next. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
 
 ## What it will do
 
@@ -23,20 +23,23 @@ quotalens asks the official tools the same question a person asks them, and read
 
 | | Asks | Through |
 | -- | -- | -- |
-| Claude | `/usage`, the same report the usage panel in Claude Code shows | The Claude Agent SDK, signed in with the account's own login |
+| Claude | `/usage`, the same report the usage panel in Claude Code shows | The Claude Code CLI in print mode, signed in with the account's own login. `/usage` is a local command: it makes no model request, and the watcher checks that on every read |
 | Codex | `account/rateLimits/read` | `codex app-server`, signed in with the account's own login |
 
 It never copies a token out of a tool or calls the services' endpoints on its own, and it reads no more often than the plan's interval (30 minutes by default).
 
 ## Signing accounts in
 
-List the accounts in `QUOTALENS_ACCOUNTS` (`codex:work,codex:home`), then sign each one in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine.
+List the accounts in `QUOTALENS_ACCOUNTS` (`claude:work,codex:home`), then sign each one in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine.
 
 ```sh
-docker compose -f deploy/compose/compose.yaml run --rm watcher login codex work
+docker compose -f deploy/compose/compose.yaml run --rm watcher login codex home
+docker compose -f deploy/compose/compose.yaml run --rm watcher login claude work
 ```
 
-Codex prints a link and a one-time code. Open the link on any device, sign in to the account to watch and enter the code; the command finishes on its own. Until an account is signed in, the page shows it with the command to run. Claude accounts follow with the Claude reader.
+Codex prints a link and a one-time code. Open the link on any device, sign in to the account to watch and enter the code; the command finishes on its own. For Codex, device code sign-in has to be turned on first in the ChatGPT security settings.
+
+Claude prints a link. Open it on any device and sign in to the account to watch; the browser then shows a code, which you paste back at the `Paste code here if prompted` prompt. A Claude sign-in ends on a set date and using it does not extend it; the page warns a few days before. Until an account is signed in, the page shows it with the command to run.
 
 ## Signing in to the page
 
