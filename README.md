@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo.svg" alt="" width="200">
+
 # quotalens
 
 **Shows how much of each Claude and Codex subscription's usage limits is left, and when each limit resets, for several accounts on one page**
