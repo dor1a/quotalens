@@ -440,12 +440,27 @@ class SpentTest(unittest.TestCase):
             self.assertTrue(claude.spent({**self.FREE, "usage": usage}))
 
     def test_a_line_too_deep_to_read_counts_as_a_model_turn(self):
-        deep = b'{"type": "result", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+        # Python 3.14 bounds recursion by the C stack, so the depth json gives up at depends on
+        # the platform: the error is raised here instead of built from a deep line.
         free = json.dumps({"type": "result", **self.FREE}).encode()
         self.assertFalse(claude._parse(free).model_turn)
-        stream = claude._parse(free + b"\n" + deep)
+        loads = json.loads
+
+        def too_deep(raw, *args, **kwargs):
+            if raw == b"deep":
+                raise RecursionError("maximum recursion depth exceeded")
+            return loads(raw, *args, **kwargs)
+
+        with mock.patch.object(claude.json, "loads", side_effect=too_deep):
+            stream = claude._parse(free + b"\ndeep")
         self.assertTrue(stream.model_turn)
         self.assertEqual(len(stream.results), 1)
+
+    def test_a_deep_result_that_parses_still_counts_as_spent(self):
+        deep = {"type": "result", "x": [[[[[]]]]]}
+        stream = claude._parse(json.dumps(deep).encode())
+        self.assertFalse(stream.model_turn)
+        self.assertTrue(any(claude.spent(r) for r in stream.results))
 
 
 class WatcherClaudeTest(unittest.TestCase):
