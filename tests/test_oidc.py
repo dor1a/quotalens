@@ -111,6 +111,17 @@ class SignatureTest(unittest.TestCase):
                     dict(JWK, use="enc"), dict(JWK, alg="RS512"), dict(JWK, n="not base64!"), {"kty": "RSA"}):
             self.assertIsNone(oidc.rsa_key(jwk), jwk)
 
+    def test_a_modulus_under_2048_bits_is_refused_even_at_256_bytes(self):
+        data = b"header.payload"
+        digest = SHA256_DIGEST_INFO + hashlib.sha256(data).digest()
+        em = b"\x00\x01" + b"\xff" * (256 - len(digest) - 3) + b"\x00" + digest
+        # With e = 1 the encoded message is its own signature, so only the modulus decides.
+        self.assertTrue(oidc.verify_rs256(N, 1, data, em))
+        short = N >> 1
+        self.assertEqual((short.bit_length(), (short.bit_length() + 7) // 8), (2047, 256))
+        self.assertFalse(oidc.verify_rs256(short, 1, data, em))
+        self.assertIsNone(oidc.rsa_key(dict(JWK, n=b64url_encode(short.to_bytes(256, "big")))))
+
     def test_base64url_is_strict(self):
         self.assertEqual(oidc.b64url_decode("aGk"), b"hi")
         for bad in ("aGk=", "a+b/", "a", "a b"):

@@ -43,7 +43,7 @@ Claude prints a link. Open it on any device and sign in to the account to watch;
 
 ## Signing in to the page
 
-The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs people in with OpenID Connect (authorization code with PKCE) and checks the ID token's RS256 signature itself, so the provider can sit behind plain HTTP. `/healthz`, `/static/` and the watcher's `POST /api/readings` stay outside the sign-in.
+The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs people in with OpenID Connect (authorization code with PKCE) and checks the ID token's RS256 signature itself. That check does not make plain HTTP safe, since the server reads the provider's keys and trades the code and the client secret over the same connections. Reach the provider over HTTPS, or over plain HTTP only on a network you trust, as the sign-in test below does on its compose network. `/healthz`, `/static/` and the watcher's `POST /api/readings` stay outside the sign-in.
 
 | Variable | |
 | -- | -- |

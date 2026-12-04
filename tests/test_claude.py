@@ -40,6 +40,7 @@ FAKE = textwrap.dedent('''\
     def free_result(**change):
         r = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "total_cost_usd": 0,
              "duration_api_ms": 0, "result": "usage", "credential_expires_at": "2026-12-31T00:35:34.574Z",
+             "modelUsage": {},
              "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
                        "cache_creation_input_tokens": 0, "output_tokens_details": {"thinking_tokens": 0},
                        "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}}}
@@ -396,23 +397,55 @@ class ToWindowsTest(unittest.TestCase):
 
 
 class SpentTest(unittest.TestCase):
-    FREE = {"num_turns": 0, "total_cost_usd": 0, "duration_api_ms": 0,
+    FREE = {"num_turns": 0, "total_cost_usd": 0, "duration_api_ms": 0, "modelUsage": {},
             "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
                       "server_tool_use": {"web_search_requests": 0}, "service_tier": "standard"}}
 
     def test_spent(self):
         self.assertFalse(claude.spent(self.FREE))
         self.assertFalse(claude.spent({**self.FREE, "usage": {**self.FREE["usage"], "input_tokens": 0}}))
+        without_model_usage = {k: v for k, v in self.FREE.items() if k != "modelUsage"}
+        self.assertFalse(claude.spent(without_model_usage))
+        for usage in ({"iterations": []}, {"iterations": [{"input_tokens": 0, "output_tokens": 0}]},
+                      {"tags": ["a", 1]}):
+            with self.subTest(usage):
+                self.assertFalse(claude.spent({**self.FREE, "usage": {**self.FREE["usage"], **usage}}))
         for change in ({"num_turns": 1}, {"num_turns": None}, {"num_turns": "0"}, {"total_cost_usd": 0.001},
                        {"total_cost_usd": None}, {"duration_api_ms": 5}, {"duration_api_ms": None},
                        {"usage": {"input_tokens": 3}}, {"usage": {"cache_creation_input_tokens": 1}},
                        {"usage": {"server_tool_use": {"web_fetch_requests": 1}}}, {"usage": {"output_tokens": "0"}},
                        {"usage": None}, {"usage": {}}, {"usage": {"input_tokens": 0}},
                        {"usage": {"input_tokens": 0, "output_tokens": 0, "output_tokens_details": {"thinking_tokens": 9}}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "iterations": [{"input_tokens": 2}]}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "iterations": [[{"output_tokens": 1}]]}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "cache_tokens": [0, 4]}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "cache_tokens": ["0"]}},
+                       {"usage": {"input_tokens": [], "output_tokens": 0}},
+                       {"usage": {"input_tokens": [[]], "output_tokens": 0}},
+                       {"usage": {"input_tokens": {}, "output_tokens": 0}},
+                       {"usage": {"input_tokens": 0, "output_tokens": 0, "iterations": [[{"cache_tokens": {}}]]}},
+                       {"modelUsage": {"claude-opus-5-5": {"inputTokens": 3}}}, {"modelUsage": None},
+                       {"modelUsage": []}, {"modelUsage": "x"},
                        {"num_turns": 10**400}):
             with self.subTest(change):
                 self.assertTrue(claude.spent({**self.FREE, **change}))
         self.assertTrue(claude.spent({}))
+
+    def test_deep_usage_is_walked_without_overflowing(self):
+        in_lists, in_objects = {"output_tokens": 1}, {"output_tokens": 1}
+        for _ in range(5000):
+            in_lists, in_objects = [in_lists], {"x": in_objects}
+        for deep in (in_lists, in_objects):
+            usage = {**self.FREE["usage"], "iterations": deep}
+            self.assertTrue(claude.spent({**self.FREE, "usage": usage}))
+
+    def test_a_line_too_deep_to_read_counts_as_a_model_turn(self):
+        deep = b'{"type": "result", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+        free = json.dumps({"type": "result", **self.FREE}).encode()
+        self.assertFalse(claude._parse(free).model_turn)
+        stream = claude._parse(free + b"\n" + deep)
+        self.assertTrue(stream.model_turn)
+        self.assertEqual(len(stream.results), 1)
 
 
 class WatcherClaudeTest(unittest.TestCase):

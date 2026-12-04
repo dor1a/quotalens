@@ -252,27 +252,34 @@ def _number(value: Any) -> float | None:
 
 def _uses(usage: Any) -> bool:
     """Whether a usage object counts anything: any token counter or server tool request, at any
-    depth (output_tokens_details.thinking_tokens). A usage that is not an object counts, since it
-    cannot show nothing was used."""
+    depth (output_tokens_details.thinking_tokens) and inside lists. A counter that is not a number,
+    a list or an object under a counter's name included, counts, and so does a usage that is not an
+    object: neither can show nothing was used. It walks with a stack, so deep nesting cannot overflow."""
     if not isinstance(usage, dict):
         return True
-    for key, value in usage.items():
-        if isinstance(value, dict):
-            if _uses(value):
-                return True
-        elif key.endswith(("_tokens", "_requests")):
+    stack: list[tuple[str, Any]] = list(usage.items())
+    while stack:
+        key, value = stack.pop()
+        if key.endswith(("_tokens", "_requests")):
             n = _number(value)
             if n is None or n != 0:
                 return True
+        elif isinstance(value, dict):
+            stack.extend(value.items())
+        elif isinstance(value, list):
+            stack.extend((key, item) for item in value)
     return False
 
 
 def spent(result: dict) -> bool:
-    """Whether a result shows more than a local command: a turn, API time, a token or a cost.
-    One that does not say, all of these and the usage's input and output counters, counts as spent."""
+    """Whether a result shows more than a local command: a turn, API time, a token, a cost or a
+    model's usage. One that does not say, all of these and the usage's input and output counters,
+    counts as spent. A local command's result carries an empty modelUsage, or none."""
     if _number(result.get("num_turns")) != 0 or _number(result.get("duration_api_ms")) != 0:
         return True
     if _number(result.get("total_cost_usd")) != 0:
+        return True
+    if "modelUsage" in result and result["modelUsage"] != {}:
         return True
     usage = result.get("usage")
     if not isinstance(usage, dict) or not {"input_tokens", "output_tokens"} <= usage.keys():
@@ -293,6 +300,10 @@ def _parse(out: bytes) -> _Stream:
         try:
             message = json.loads(raw)
         except ValueError:
+            continue
+        except RecursionError:
+            # Nested too deep to read: it cannot show the run made no model request.
+            stream.model_turn = True
             continue
         if not isinstance(message, dict):
             continue

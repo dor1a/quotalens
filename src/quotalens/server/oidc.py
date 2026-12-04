@@ -40,7 +40,7 @@ MAX_PENDING = 1000
 MAX_SESSIONS = 1000
 KEYS_REFETCH = 60  # seconds between key fetches caused by a key id the server does not know
 KEYS_MAX_AGE = 3600  # seconds a fetched key set is used before it is read again, so removed keys go
-MIN_MODULUS_BYTES = 256  # RSA keys under 2048 bits are refused
+MIN_MODULUS_BITS = 2048  # RSA keys with a shorter modulus are refused
 # The DER prefix of a SHA-256 DigestInfo, RFC 8017 section 9.2 note 1.
 SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 B64URL = re.compile(r"[A-Za-z0-9_-]*")
@@ -79,7 +79,7 @@ def verify_rs256(n: int, e: int, data: bytes, signature: bytes) -> bool:
     """RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017 section 8.2.2), by rebuilding the expected
     encoded message and comparing it whole."""
     k = (n.bit_length() + 7) // 8
-    if k < MIN_MODULUS_BYTES or len(signature) != k:
+    if n.bit_length() < MIN_MODULUS_BITS or len(signature) != k:
         return False
     s = int.from_bytes(signature, "big")
     if s >= n:
@@ -100,7 +100,7 @@ def rsa_key(jwk: Any) -> tuple[int, int] | None:
         e = int.from_bytes(b64url_decode(jwk["e"]), "big")
     except (KeyError, ValueError):
         return None
-    if (n.bit_length() + 7) // 8 < MIN_MODULUS_BYTES or e < 3 or e % 2 == 0 or e >= n:
+    if n.bit_length() < MIN_MODULUS_BITS or e < 3 or e % 2 == 0 or e >= n:
         return None
     return n, e
 

@@ -86,14 +86,21 @@ def window_label(w: Window, lang: str = "en") -> str:
     return f"{tr(lang, base)} {pretty}".strip()
 
 
+def _to_minute(when: dt.datetime) -> dt.datetime:
+    """The nearest minute: a reset sent as 10:59:59.68 shows as 11:00, not 10:59."""
+    return (when + dt.timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
 def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     if w.resets_at is None:
         reset = tr(lang, "reset time unknown")
     elif w.resets_at <= now:
-        reset = tr(lang, "reset at {time}, waiting for a new reading", time=_clock(w.resets_at, now, zone, lang))
+        reset = tr(lang, "reset at {time}, waiting for a new reading",
+                   time=_clock(_to_minute(w.resets_at), now, zone, lang))
     else:
-        reset = tr(lang, "resets in {span} · {time}", span=_span(w.resets_at - now, lang),
-                   time=_clock(w.resets_at, now, zone, lang))
+        shown = _to_minute(w.resets_at)
+        reset = tr(lang, "resets in {span} · {time}", span=_span(shown - now, lang),
+                   time=_clock(shown, now, zone, lang))
     # Rounded down, so a window shows 100% only when it is full. Codex can report more than 100;
     # past it the number is rounded up to a hundredth, so it never reads as just full, and the
     # bar stops.

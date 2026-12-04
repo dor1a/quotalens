@@ -239,6 +239,17 @@ class PageTest(unittest.TestCase):
         self.assertIn('<span class="win-pct">75%</span><span class="win-used">사용</span>',
                       page.render([r], NOW, None, "dev", lang="ko"))
 
+    def test_reset_times_are_shown_to_the_nearest_minute(self):
+        early = NOW + dt.timedelta(hours=2, minutes=4, seconds=59, microseconds=680000)
+        html = page.render([Reading("claude", "work", NOW, (Window("five_hour", 10, early, 300),))], NOW, None, "dev")
+        self.assertIn("resets in 2h 05m · 15:05", html)
+        late = NOW + dt.timedelta(hours=2, minutes=5, seconds=20)
+        html = page.render([Reading("claude", "work", NOW, (Window("five_hour", 10, late, 300),))], NOW, None, "dev")
+        self.assertIn("resets in 2h 05m · 15:05", html)
+        past = NOW - dt.timedelta(seconds=10)
+        html = page.render([Reading("claude", "work", NOW, (Window("five_hour", 10, past, 300),))], NOW, None, "dev")
+        self.assertIn("reset at 13:00, waiting for a new reading", html)
+
     def test_a_reset_in_the_past_waits_for_a_new_reading(self):
         r = Reading("codex", "home", NOW, (Window("primary", 100, NOW - dt.timedelta(minutes=1)),))
         self.assertIn("waiting for a new reading", page.render([r], NOW, None, "dev"))
