@@ -200,7 +200,8 @@ main { max-width: 1440px; margin: 0 auto; padding: 16px 20px; }
 
 .list { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .list-head, .row { display: grid; grid-template-columns: minmax(150px, 200px) 1fr minmax(150px, 220px); gap: 16px; align-items: center; padding: 12px 16px; }
-.list-head { color: var(--ink-3); font-size: 12px; font-weight: 600; text-align: center; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.list-head { color: var(--ink-3); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.list-head :last-child { text-align: right; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .row + .row { border-top: 1px solid var(--line); }
 .row.attention { background: var(--attention-bg); box-shadow: inset 3px 0 0 var(--warn); }
@@ -228,9 +229,9 @@ a.tag:focus-visible, .tag-add:focus-visible { outline: 2px solid var(--ink); out
 /* Thirds, so that the windows of all accounts line up; fewer in a line where a third is too narrow. */
 .wins { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(170px, (100% - 48px) / 3), 1fr)); gap: 10px 24px; }
 .win { min-width: 0; }
-.meta { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
 .meta .read { color: var(--ink-3); }
-.pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .pill {
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
   border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2);
