@@ -59,14 +59,19 @@ class HistoryTest(unittest.TestCase):
         history.add(reading(HOME, ago=-1))  # from a clock an hour ahead
         self.assertEqual((self.shares(history), self.shares(history, HOME)), ([(0, 10)], []))
 
-    def test_points_older_than_90_days_go(self):
+    def test_points_older_than_a_year_go(self):
         history = self.open()
         for ago, percent in ((KEEP / 3600 + 2, 1), (KEEP / 3600 + 1, 2), (KEEP / 3600 - 1, 3), (0, 4)):
             history.add(reading(ago=ago, percent=percent))
         self.assertEqual([p for _, p in self.shares(history)], [1, 3, 4])  # the account's first one stays
         self.assertEqual(len(self.path.read_text().splitlines()), 3)
-        # Nothing was read for a year: what was there stays.
-        self.assertEqual(len(self.shares(self.open(AT + 365 * DAY))), 3)
+        # Nothing was read for two years: what was there stays.
+        self.assertEqual(len(self.shares(self.open(AT + 2 * KEEP))), 3)
+
+    def test_shares_are_kept_to_a_tenth(self):
+        history = self.open()
+        history.add(reading(percent=12.3456))
+        self.assertEqual((self.shares(history), self.shares(self.open())), ([(0, 12.3)], [(0, 12.3)]))
 
     def test_the_file_is_added_to_and_written_anew_once_a_day(self):
         history = self.open()
@@ -180,8 +185,8 @@ class GraphTest(unittest.TestCase):
         self.history.add(r)
         self.readings[key] = r
 
-    def render(self, picked="7d", lang="en", zone=None):
-        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked)
+    def render(self, picked="7d", lang="en", zone=None, show=""):
+        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked, show)
 
     @staticmethod
     def data(page):
@@ -277,11 +282,72 @@ class GraphTest(unittest.TestCase):
             self.add(("codex", f"x{n:02}"), ago=0.9 - n / 100)
         self.assertEqual([colors()[f"x{n:02}"] for n in (4, 5, 12, 13)], ["line-8", "line-1 line-dashed", "line-8 line-dashed", "line-rest"])
 
-    def test_colors_stay_when_the_first_points_are_older_than_90_days(self):
+    def test_colors_stay_when_the_first_points_are_older_than_a_year(self):
         m, z = ("claude", "m"), ("claude", "z")
-        for key, days in ((m, 92), (z, 91), (z, 20), (m, 10), (m, 0), (z, 0)):
+        for key, days in ((m, 367), (z, 366), (z, 20), (m, 10), (m, 0), (z, 0)):
             self.add(key, ago=days * 24)
         self.assertEqual({s["name"]: s["color"] for s in self.data(self.render("90d"))["series"]}, {"m": "line-1", "z": "line-2"})
+
+    def test_only_some_accounts(self):
+        other = ("codex", "other")
+        for key, percent in ((WORK, 150), (HOME, 60), (other, 30)):
+            self.add(key, ago=1, percent=percent)
+        everything = self.render()
+
+        def look(show):
+            page = self.render(show=show)
+            listed = re.findall(r'<li><a href="([^"]+)"( class="graph-off")?( aria-current="true")? title="([^"]+)"', page)
+            tabs = re.findall(r'<a href="([^"]+)" aria-current="true">(\w+)</a>', page.partition("graph-filter")[2].partition("</nav>")[0])
+            return [s["name"] for s in self.data(page)["series"]], listed, tabs, page
+
+        drawn, listed, tabs, page = look("")
+        self.assertEqual((drawn, tabs), (["work", "home", "other"], [("/?range=7d", "All")]))
+        self.assertEqual(listed[1], ("/?range=7d&amp;show=codex:home", "", "", "home"))
+        self.assertIn(">200%</text>", page)
+
+        drawn, listed, tabs, page = look("codex")
+        self.assertEqual((drawn, [row[3] for row in listed], tabs), (["home", "other"], ["home", "other"], [("/?range=7d&amp;show=codex", "Codex")]))
+        self.assertEqual(listed[0][0], "/?range=7d&amp;show=codex,codex:home")
+        self.assertIn('href="/?range=90d&amp;show=codex"', page)
+        self.assertNotIn(">200%</text>", page)  # the scale is for what is drawn
+
+        # A picked account is drawn alone, in its own color. Another click adds or drops one.
+        drawn, listed, tabs, page = look("codex:home")
+        self.assertEqual((drawn, tabs), (["home"], []))
+        self.assertEqual([(row[0], bool(row[1]), bool(row[2])) for row in listed],
+                         [("/?range=7d&amp;show=claude:work,codex:home", True, False), ("/?range=7d", False, True),
+                          ("/?range=7d&amp;show=codex:home,codex:other", True, False)])
+        self.assertEqual(self.data(page)["series"][0]["color"], self.data(everything)["series"][1]["color"])
+        self.assertIn('aria-label="Weekly usage, last 7d: home (Codex) 60%"', page)
+        self.assertEqual(look("codex,codex:home,codex:other")[0], ["home", "other"])
+
+        # What is not on the page is as if not asked for.
+        for show in ("gemini", "codex:gone", '"><b>', ",,"):
+            with self.subTest(show):
+                self.assertEqual(self.render(show=show), everything)
+
+    def test_what_is_picked_stays_without_points_in_this_time(self):
+        self.add(ago=1)
+        self.add(HOME, ago=48)
+        for show in ("codex:home", "codex"):
+            with self.subTest(show):
+                page = self.render("24h", show=show)
+                self.assertIn("These accounts have no reading in this time.", page)
+                self.assertIn(f'href="/?range=7d&amp;show={show}"', page)
+                self.assertIn('<a href="/?range=24h">All</a>', page)
+        self.assertEqual([s["name"] for s in self.data(self.render("24h", show="codex:home,claude:work"))["series"]], ["work"])
+
+    def test_the_filter_needs_two_services_or_a_picked_account(self):
+        self.add(HOME)
+        self.assertNotIn("graph-filter", self.render())
+        self.assertIn('<a href="/?range=7d">All</a></nav>', self.render(show="codex:home"))
+        self.assertIn('<a href="/?range=7d">전체</a></nav>', self.render(show="codex:home", lang="ko"))
+
+    def test_the_list_has_every_account(self):
+        for n in range(30):
+            self.add(("codex", f"a{n}"))
+        page = self.render()
+        self.assertEqual(page[page.index('<ul class="graph-list">'):].count("<li>"), 30)
 
     def test_names_are_escaped(self):
         self.add(email="<b>&\"'@example.com")

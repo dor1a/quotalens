@@ -29,6 +29,7 @@ class Config:
     session_hours: int = 12
     # Any one of these also lets a person add accounts and sign them out; empty lets nobody.
     oidc_admin_groups: tuple[str, ...] = ()
+    powered_by: bool = True  # the name, the version and the source link at the foot of the page
 
     @property
     def sign_in(self) -> bool:
@@ -45,7 +46,10 @@ class Config:
         except (zoneinfo.ZoneInfoNotFoundError, ValueError):
             log.warning("unknown QUOTALENS_TZ %r; showing times in UTC", name)
             zone = None
-        issuer = (env.get("QUOTALENS_OIDC_ISSUER") or "").strip()
+        powered_by = (env.get("QUOTALENS_POWERED_BY") or "true").strip().lower()
+        if powered_by not in ("true", "false"):
+            raise ValueError(f"QUOTALENS_POWERED_BY needs true or false, got {env.get('QUOTALENS_POWERED_BY')!r}")
+        issuer =(env.get("QUOTALENS_OIDC_ISSUER") or "").strip()
         discovery = (env.get("QUOTALENS_OIDC_DISCOVERY_URL") or "").strip()
         client_id = (env.get("QUOTALENS_OIDC_CLIENT_ID") or "").strip()
         public_url = (env.get("QUOTALENS_PUBLIC_URL") or "").strip().rstrip("/")
@@ -74,7 +78,8 @@ class Config:
             hours = "12"  # unused without sign-in
         return cls(host or "0.0.0.0", int(port), env.get("QUOTALENS_DATA") or "/data/readings.json",
                    env.get("QUOTALENS_TOKEN") or "", zone, issuer, discovery, client_id,
-                   env.get("QUOTALENS_OIDC_CLIENT_SECRET") or "", groups, public_url, int(hours), admin_groups)
+                   env.get("QUOTALENS_OIDC_CLIENT_SECRET") or "", groups, public_url, int(hours), admin_groups,
+                   powered_by == "true")
 
 
 def _names(value: str | None) -> tuple[str, ...]:

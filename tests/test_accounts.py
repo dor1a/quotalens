@@ -22,6 +22,7 @@ from quotalens.server import i18n, window
 from quotalens.server.app import make_handler
 from quotalens.server.board import CHECKING, JOB_TIME, KEPT, MAX_JOBS, SILENCE, WAITING, Board
 from quotalens.server.oidc import Session, SignIn, SignInError
+from quotalens.server.tags import COLORS, colors
 from quotalens.store import Store
 from quotalens.watcher import Account, run_once, runner
 from quotalens.watcher import Config as WatcherConfig
@@ -272,14 +273,16 @@ class WindowsTest(HttpTest):
     def test_tagging_an_account(self):
         self.store.put(Reading("claude", "work", WHEN, email="w_1@example.com"))
         link = 'href="/accounts/tag?service=claude&amp;account=work"'
-        self.assertIn(f'<a class="tag tag-add" {link}>+ Add tag</a>', self.request("GET", "/", self.admin)[2])
+        self.assertIn(f'<a class="tag-add" {link}>+ Add tag</a>', self.request("GET", "/", self.admin)[2])
         self.assertNotIn('class="tag', self.request("GET", "/", self.reader)[2])
-        self.assertIn("Claude · w_1</p>", self.request("GET", "/accounts/tag?service=claude&account=work", self.admin)[2])
-        form = {"token": "form-alice", "service": "claude", "account": "work", "tag": ' <개발> \n "팀" '}
+        window = self.request("GET", "/accounts/tag?service=claude&account=work", self.admin)[2]
+        self.assertIn('name="account" value="claude:work" checked><span class="pick-name">w_1</span><span class="pick-service">Claude</span></label>', window)
+        form = {"token": "form-alice", "account": "claude:work", "tag": ' <개발> \n "팀" '}
         self.assertEqual(self.request("POST", "/accounts/tag", self.admin, form)[:2], (303, "/"))
         tag = "&lt;개발&gt; &quot;팀&quot;"
-        self.assertIn(f'<span class="tag">{tag}</span>', self.request("GET", "/", self.reader)[2])
-        self.assertIn(f'<a class="tag" {link} title="Change the tag">{tag}</a>', self.request("GET", "/", self.admin)[2])
+        style = colors(['<개발> "팀"'])['<개발> "팀"']
+        self.assertIn(f'<span class="{style}">{tag}</span>', self.request("GET", "/", self.reader)[2])
+        self.assertIn(f'<a class="{style}" {link} title="Change the tag">{tag}</a>', self.request("GET", "/", self.admin)[2])
         self.assertIn(f'value="{tag}"', self.request("GET", "/accounts/tag?service=claude&account=work", self.admin)[2])
         with mock.patch("quotalens.store.replace_file", side_effect=OSError("full")), self.assertLogs("quotalens.server.app", "ERROR"):
             self.assertEqual(self.request("POST", "/accounts/tag", self.admin, {**form, "tag": "other"})[0], 500)
@@ -287,9 +290,54 @@ class WindowsTest(HttpTest):
         self.request("POST", "/accounts/tag", self.admin, {**form, "tag": " "})
         self.assertEqual(self.store.tags(), {})
         # Signed out in another window meanwhile.
-        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, {**form, "account": "other"})[:2], (303, "/"))
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, {**form, "account": "claude:other"})[:2], (303, "/"))
         self.assertEqual(self.request("GET", "/accounts/tag?service=claude&account=other", self.admin)[:2], (302, "/"))
         self.assertEqual(self.store.tags(), {})
+
+    def test_tagging_accounts_together(self):
+        keys = [("claude", "work")] + [("codex", f"a{n:02}") for n in range(40)]
+        for key in keys:
+            self.store.put(Reading(*key, WHEN, email=f"{key[1]}@example.com"))
+        self.store.tag([("codex", "a03")], "Ops")
+        window = self.request("GET", "/accounts/tag?service=codex&account=a02", self.admin)[2]
+        listed = re.findall(r'name="account" value="([^"]+)"( checked)?>', window)
+        self.assertEqual(listed[:3], [("codex:a02", " checked"), ("claude:work", ""), ("codex:a00", "")])
+        self.assertEqual(len(listed), len(keys))
+        self.assertIn(f'a03</span><span class="pick-service">Codex</span><span class="{colors(["Ops"])["Ops"]}">Ops</span></label>', window)
+        form = [("token", "form-alice"), ("tag", "Dev")] + [("account", ":".join(key)) for key in keys[:30]] + [("account", "codex:gone"), ("account", "x")]
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, form)[:2], (303, "/"))
+        self.assertEqual(self.store.tags(), dict.fromkeys(keys[:30], "Dev"))
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, form[:2])[:2], (303, "/"))  # none checked
+        self.assertEqual(len(self.store.tags()), 30)
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, form + [("account", "x")] * 1000)[0], 400)
+
+    def test_the_graph_stays_as_picked(self):
+        self.store.put(Reading("claude", "work", WHEN))
+        view, shown = "range=24h&show=claude:work", "range=24h&amp;show=claude:work"
+        page = self.request("GET", f"/?{view}", self.admin)[2]
+        for address in (f"/accounts/tag?service=claude&amp;account=work&amp;{shown}", f"/accounts/sign-out?service=claude&amp;account=work&amp;{shown}",
+                        f"/accounts/new?{shown}"):
+            with self.subTest(address):
+                self.assertIn(f'href="{address}"', page)
+                window = self.request("GET", address.replace("&amp;", "&"), self.admin)[2]
+                self.assertIn(f'<a class="button" href="/?{shown}"', window)
+        self.assertIn(f'action="/lang?{shown}"', page)
+        self.assertEqual(self.request("POST", f"/lang?{view}", form={"lang": "ko"})[:2], (303, f"/?{view}"))
+        form = {"token": "form-alice", "account": "claude:work", "tag": "Dev"}
+        self.assertEqual(self.request("POST", f"/accounts/tag?{view}", self.admin, form)[:2], (303, f"/?{view}"))
+        odd = "range=1y&show=%22%3E%3Cb%3E%0D%0AX-Odd:%201"
+        self.assertEqual(self.request("POST", f"/accounts/tag?{odd}", self.admin, form)[:2], (303, "/?show=%22%3E%3Cb%3E%0D%0AX-Odd:+1"))
+        self.assertNotIn("<b>", self.request("GET", f"/?{odd}", self.admin)[2])
+
+    def test_tag_colors(self):
+        tags = [f"team {n}" for n in range(COLORS)]
+        self.assertEqual(sorted(colors(tags).values()), sorted(f"tag tag-{n + 1}" for n in range(COLORS)))
+        self.assertEqual(colors(tags), colors(tags[::-1] + tags))
+        self.assertEqual(len(colors(tags + ["one more"])), COLORS + 1)
+        self.assertEqual(colors([]), {})
+        css = self.request("GET", "/static/style.css")[2]
+        for n in range(COLORS):
+            self.assertIn(f".tag-{n + 1} {{", css)
 
     def test_adding_a_codex_account(self):
         status, _, page = self.request("GET", "/accounts/new", self.admin)

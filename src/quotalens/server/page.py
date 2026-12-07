@@ -16,11 +16,13 @@ from zoneinfo import ZoneInfo
 from ..reading import SERVICES, Reading, Window, without_emails
 from ..store import Key
 from .i18n import LANGS, tr
-from .window import SERVICE_NAMES, link
+from .tags import colors
+from .window import SERVICE_NAMES, address, link
 
 NEAR = 90  # a window this full counts as near its limit
 WARN = 70
 SIGN_IN_WARNING = dt.timedelta(days=3)
+Tag = tuple[str, str]  # its text and its class names (tags.py)
 CLOCK_SLACK = dt.timedelta(minutes=1)  # a reading this far ahead of the server's clock is shown as such
 # A window's length names it, as Codex's /status does: a length within 5% of one of these.
 LENGTHS = ((300, "5-hour"), (1440, "Daily"), (10080, "Weekly"), (43200, "Monthly"))
@@ -33,7 +35,14 @@ GLOBE = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r=
          '<path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9"/>'
          "</svg>")
 
-_PAGE = Template(resources.files(__package__).joinpath("templates/page.html").read_text(encoding="utf-8"))
+
+
+def _template(name: str) -> Template:
+    return Template(resources.files(__package__).joinpath("templates", name).read_text(encoding="utf-8").rstrip("\n"))
+
+
+_PAGE = _template("page.html")
+_COLOPHON = _template("colophon.html")
 
 
 def _local(when: dt.datetime, zone: ZoneInfo | None) -> dt.datetime:
@@ -145,21 +154,22 @@ def shown_names(rows: list[Reading]) -> dict[tuple[str, str], str]:
             for r in rows}
 
 
-def _who(r: Reading, shown: str, tag: str, lang: str, admin: bool) -> str:
+def _who(r: Reading, shown: str, tag: Tag | None, lang: str, admin: bool, view: str) -> str:
     """The account cell: the shown name with the whole email on hover, and the tag under it, which
-    an admin clicks to change. The account's own
-    name is not shown once the email is known; the login command on the page names it when it
-    is needed."""
+    an admin clicks to change. The account's own name is not shown once the email is known; the
+    login command on the page names it when it is needed."""
     title = f' title="{escape(r.email)}"' if r.email else ""
-    under = f'<span class="tag">{escape(tag)}</span>' if tag else ""
+    text, style = tag or ("", "")
+    under = f'<span class="{style}">{escape(text)}</span>' if tag else ""
     if admin:
-        href = escape(link("tag", r.service, r.account))
-        under = (f'<a class="tag" href="{href}" title="{escape(tr(lang, "Change the tag"))}">{escape(tag)}</a>' if tag
-                 else f'<a class="tag tag-add" href="{href}">+ {escape(tr(lang, "Add tag"))}</a>')
+        href = escape(link("tag", r.service, r.account, view))
+        under = (f'<a class="{style}" href="{href}" title="{escape(tr(lang, "Change the tag"))}">{escape(text)}</a>' if tag
+                 else f'<a class="tag-add" href="{href}">+ {escape(tr(lang, "Add tag"))}</a>')
     return f'<div class="who"><span class="name"{title}>{escape(shown)}</span>{under}</div>'
 
 
-def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str, tag: str, admin: bool) -> str:
+def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str, tag: Tag | None, admin: bool,
+         view: str) -> str:
     pills = []
     if r.error:
         # an error stored by an older watcher may still hold an address the CLI wrote
@@ -182,11 +192,11 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
         read = tr(lang, "read {span} ago", span=_span(now - r.read_at, lang))
     if r.error and r.tried_at is not None and r.tried_at > r.read_at:
         read += " · " + tr(lang, "last tried {span} ago", span=_span(max(now - r.tried_at, dt.timedelta()), lang))
-    leave = (f'<a class="button button-small" href="{escape(link("sign-out", r.service, r.account))}">'
+    leave = (f'<a class="button button-small" href="{escape(link("sign-out", r.service, r.account, view))}">'
              f'{escape(tr(lang, "Sign out account"))}</a>') if admin else ""
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
     return (f'<li class="row{attention}">'
-            f'{_who(r, shown, tag, lang, admin)}'
+            f'{_who(r, shown, tag, lang, admin, view)}'
             f'<div class="wins">{windows}</div>'
             f'<div class="meta"><div class="pills">{"".join(pills)}</div>'
             f'<span class="read mono">{escape(read)}</span>{leave}</div></li>')
@@ -209,8 +219,8 @@ def _summary(readings: list[Reading], now: dt.datetime, lang: str) -> str:
         f'<div class="tile-sub">{escape(sub)}</div></div>' for n, label, sub, cls in tiles) + "</div>"
 
 
-def _section(service: str, readings: list[Reading], tags: dict[Key, str], now: dt.datetime, zone: ZoneInfo | None, lang: str,
-             admin: bool) -> str:
+def _section(service: str, readings: list[Reading], tags: dict[Key, Tag], now: dt.datetime, zone: ZoneInfo | None, lang: str,
+             admin: bool, view: str) -> str:
     name = SERVICE_NAMES[service]
     rows = [r for r in readings if r.service == service]
     head = (f'<h2 class="section-title" id="{service}">{escape(name)}'
@@ -222,14 +232,14 @@ def _section(service: str, readings: list[Reading], tags: dict[Key, str], now: d
     return (f'<section class="service">{head}<div class="list"><div class="list-head" aria-hidden="true">'
             f'<span>{escape(tr(lang, "Account"))}</span><span>{escape(tr(lang, "Limit windows"))}</span>'
             f'<span>{escape(tr(lang, "Status"))}</span></div>'
-            '<ul class="rows">' + "".join(_row(r, now, zone, lang, shown[r.key], tags.get(r.key, ""), admin) for r in rows) + "</ul></div></section>")
+            '<ul class="rows">' + "".join(_row(r, now, zone, lang, shown[r.key], tags.get(r.key), admin, view) for r in rows) + "</ul></div></section>")
 
 
-def _language_toggle(lang: str) -> str:
+def _language_toggle(lang: str, view: str) -> str:
     """A round button above the light and dark toggle that shows the page in the other language."""
     other = "ko" if lang == "en" else "en"
     name = escape(dict(LANGS)[other])
-    return (f'<form class="lang-form" method="post" action="/lang"><button type="submit" name="lang" value="{other}" '
+    return (f'<form class="lang-form" method="post" action="{escape(address("/lang", view))}"><button type="submit" name="lang" value="{other}" '
             f'lang="{other}" class="lang-toggle" title="{name}" aria-label="{name}">{GLOBE}</button></form>')
 
 
@@ -253,22 +263,26 @@ def _initial(user: str) -> str:
 
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
            user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "",
-           tags: dict[Key, str] | None = None) -> str:
+           tags: dict[Key, str] | None = None, powered_by: bool = True, view: str = "") -> str:
     """The whole page for these readings at `now`, in `lang`, with the graph (graph.py) under the
     tiles, the accounts' tags, the signed-in user when sign-in is on, the account buttons for an
-    admin, and a window (window.py) over it. The page loads itself again every minute, but not under a window, which
-    that would close."""
+    admin, and a window (window.py) over it. `powered_by` puts the name, the version and the
+    source link at the foot, and `view` is what is picked on the graph. The page loads itself again every minute, but not under a window,
+    which that would close."""
+    styles = colors((tags or {}).values())
+    colored = {key: (text, styles[text]) for key, text in (tags or {}).items()}
     if readings:
-        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, tags or {}, now, zone, lang, admin) for s in SERVICES)
+        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, colored, now, zone, lang, admin, view) for s in SERVICES)
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
-    add = f'<a class="button" href="/accounts/new">+ {escape(tr(lang, "Add account"))}</a>' if admin else ""
+    add = f'<a class="button" href="{escape(address("/accounts/new", view))}">+ {escape(tr(lang, "Add account"))}</a>' if admin else ""
     account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{escape(_initial(user))}</span>'
                f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'
                f'{add}<a class="button" href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
     return _PAGE.substitute(
         refresh="" if window else '<meta http-equiv="refresh" content="60">', inert=" inert" if window else "",
-        window=window, body=body, lang=lang, version=escape(version), account=account, language=_language_toggle(lang),
+        window=window, body=body, lang=lang, account=account, language=_language_toggle(lang, view),
+        colophon=_COLOPHON.substitute(version=escape(version)) if powered_by else "",
         zone=escape(tr(lang, "All times in {zone}", zone=str(zone) if zone else "UTC")),
         light=escape(tr(lang, "Switch to light")), dark=escape(tr(lang, "Switch to dark")))

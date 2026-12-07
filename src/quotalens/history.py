@@ -1,5 +1,5 @@
-"""The readings of the last 90 days, for the graph: one line per good reading in a file that is
-only added to, and written anew without the old lines once a day.
+"""The readings of the last year: one line per good reading in a file that is only added to, and
+written anew without the old lines once a day. The graph draws up to 90 days of it.
 
 A line is [time, service, account, [[window, used percent, length in minutes], ...]], the time in
 whole seconds since 1970. An account's lines are in order of time."""
@@ -15,14 +15,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from .files import replace_file, set_aside
 from .reading import ACCOUNT_NAME, SERVICES, Reading, Window
 
 log = logging.getLogger(__name__)
 DAY = 24 * 3600
-KEEP = 90 * DAY
+KEEP = 365 * DAY
 CLOCK_SLACK = 60  # a reading this many seconds ahead of the server's clock is still kept
 
 Share = tuple[str, float, int | None]  # a window's name, used percent and length in minutes
@@ -30,7 +30,12 @@ Point = tuple[int, tuple[Share, ...]]
 Key = tuple[str, str]
 
 
-@functools.lru_cache(maxsize=4096)
+def _windows(windows: Iterable[tuple[str, float, int | None]]) -> tuple[Share, ...]:
+    """To a tenth of a percent, which leaves few enough different values for _share to hold."""
+    return tuple(_share(name, round(percent, 1), length) for name, percent, length in windows)
+
+
+@functools.lru_cache(maxsize=16384)
 def _share(name: str, percent: float, length: int | None) -> Share:
     """Checked, and the same object for the same values: most points repeat the values of others,
     and copies would take several times the memory."""
@@ -43,7 +48,7 @@ def _parse(line: str) -> tuple[int, Key, tuple[Share, ...]]:
     at, service, account, windows = json.loads(line)
     if type(at) is not int or service not in SERVICES or not ACCOUNT_NAME.fullmatch(account):
         raise ValueError("not a line of the history")
-    return at, (service, account), tuple(_share(name, percent, length) for name, percent, length in windows)
+    return at, (service, account), _windows(windows)
 
 
 def _line(at: int, key: Key, windows: tuple[Share, ...]) -> str:
@@ -100,7 +105,7 @@ class History:
         return True
 
     def _rewrite(self, points: dict[Key, list[Point]]) -> None:
-        """Writes the file anew with these points, without those older than 90 days. Old is counted
+        """Writes the file anew with these points, without those older than a year. Old is counted
         from the newest point, so a time without readings empties nothing. An account's first
         point stays: its color on the graph goes by it. Raises OSError; nothing changes then."""
         newest = max((p[-1][0] for p in points.values()), default=0)
@@ -136,7 +141,7 @@ class History:
         """Keeps a reading's windows. One without windows, not later than the account's last, or
         ahead of the server's clock is left out."""
         at = int(reading.read_at.timestamp())
-        windows = tuple(_share(w.name, w.used_percent, w.length_minutes) for w in reading.windows)
+        windows = _windows((w.name, w.used_percent, w.length_minutes) for w in reading.windows)
         with self._lock:
             if not windows or not self._put(reading.key, (at, windows)):
                 return

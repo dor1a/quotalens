@@ -1,5 +1,7 @@
 """The graph at the top of the page: each account's weekly window over the last day, week, month
-or three months. The server draws the lines as SVG; graph.js adds the values under the pointer.
+or three months, for all accounts, one service's or the ones picked in the list. The server draws
+the lines as SVG; graph.js adds the values under the pointer. What is picked is in the page's
+address, so it stays when the page loads itself again.
 
 No style attributes, which the Content-Security-Policy refuses: places are SVG attributes and
 colors are classes."""
@@ -11,12 +13,15 @@ import functools
 import json
 import math
 import statistics
+import urllib.parse
+from collections.abc import Collection
 from html import escape
 from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from ..history import History, Point
 from ..reading import Reading, Window
+from ..store import Key
 from .i18n import tr
 from .page import percent_text, shown_names, window_label
 from .window import SERVICE_NAMES
@@ -90,9 +95,27 @@ def _key(color: str) -> str:
     return f'<svg class="graph-key" viewBox="0 0 18 4" aria-hidden="true"><path class="{color}" d="M1 2h16"/></svg>'
 
 
+def view(picked: str, show: str) -> str:
+    """What is picked as the query of an address, for the links and forms that come back to the page."""
+    return urllib.parse.urlencode({name: value for name, value in (("range", picked if picked in DAYS else ""), ("show", show)) if value}, safe=":,")
+
+
+def _link(picked: str, service: str = "", accounts: Collection[Key] = ()) -> str:
+    """The page with this much time and only these shown: show=codex or show=codex:home,codex:work."""
+    show = ",".join(([service] if service else []) + [":".join(key) for key in sorted(accounts)])
+    return escape("/?" + urllib.parse.urlencode({"range": picked, **({"show": show} if show else {})}, safe=":,"))
+
+
+def _tabs(label: str, tabs: list[tuple[str, str, bool]], name: str = "ranges") -> str:
+    """Links of which one is current: each one's text, address and whether it is the current one."""
+    return f'<nav class="{name}" aria-label="{escape(label)}">' + "".join(
+        f'<a href="{href}"{" aria-current=\"true\"" if current else ""}>{escape(text)}</a>' for text, href, current in tabs) + "</nav>"
+
+
 def render(history: History, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str,
-           picked: str = DEFAULT) -> str:
-    """The graph for the accounts on the page over the picked time."""
+           picked: str = DEFAULT, show: str = "") -> str:
+    """The graph for the accounts on the page over the picked time. `show` names a service, accounts
+    (service:account) or both, with commas between them; names that are not on the page are left out."""
     picked = picked if picked in DAYS else DEFAULT
     seconds = DAYS[picked] * 24 * 3600
     end = now.timestamp()
@@ -112,16 +135,24 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
                 runs = [_thin(run, start, seconds) for run in runs]
             series.append((key, _color(slot), runs))
     series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end, the highest first
-    ranges = "".join(f'<a href="/?range={name}"{" aria-current=\"true\"" if name == picked else ""}>{escape(tr(lang, name))}</a>'
-                     for name in DAYS)
-    head = (f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>'
-            f'<nav class="ranges" aria-label="{escape(tr(lang, "Time shown"))}">{ranges}</nav></div>')
-    if not series:
-        return (f'<section class="graph">{head}<div class="graph-empty">'
-                f'{escape(tr(lang, "Nothing to draw yet. Every read adds a point."))}</div></section>')
+    asked = {name.strip() for name in show.split(",")}
+    services = [s for s in SERVICE_NAMES if any(r.service == s for r in readings)]
+    service = next((s for s in services if s in asked), "")
+    accounts = {r.key for r in readings if ":".join(r.key) in asked and service in ("", r.service)}
+    ranges = _tabs(tr(lang, "Time shown"), [(tr(lang, name), _link(name, service, accounts), name == picked) for name in DAYS])
+    listed = [s for s in series if service in ("", s[0][0])]
+    drawn = [s for s in listed if not accounts or s[0] in accounts]
+    tabs = ""
+    if len(services) > 1 or accounts:
+        tabs = _tabs(tr(lang, "Accounts shown"), [(tr(lang, "All"), _link(picked), not accounts and not service)] + [
+            (SERVICE_NAMES[s], _link(picked, s), not accounts and s == service) for s in services if len(services) > 1], "ranges graph-filter")
+    head = f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>{tabs}{ranges}</div>'
+    if not drawn:
+        text = "These accounts have no reading in this time." if series else "Nothing to draw yet. Every read adds a point."
+        return f'<section class="graph">{head}<div class="graph-empty">{escape(tr(lang, text))}</div></section>'
 
     # A window can go past 100%; the graph then reaches to the next hundred.
-    top = 100 * max(1, math.ceil(max(v[1] for _, _, runs in series for run in runs for v in run) / 100))
+    top = 100 * max(1, math.ceil(max(v[1] for _, _, runs in drawn for run in runs for v in run) / 100))
 
     def x(at: float) -> float:
         return (at - start) / seconds
@@ -130,23 +161,27 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         return 1 - percent / top
 
     paths, dots, rows, data = [], [], [], []
-    for key, color, runs in series:
+    for key, color, runs in listed:
+        last, name, service_name = runs[-1][-1], names[key], SERVICE_NAMES[key[0]]
+        off = accounts and key not in accounts
+        rows.append(f'<li><a href="{_link(picked, service, accounts ^ {key})}"{" class=\"graph-off\"" if off else ""}'
+                    f'{" aria-current=\"true\"" if key in accounts else ""} title="{escape(name)}">{_key(color)}'
+                    f'<span class="graph-name">{escape(name)}</span><span class="graph-service">{service_name}</span>'
+                    f'<span class="graph-value">{percent_text(last[1])}%</span></a></li>')
+        if off:
+            continue
         d = "".join("M" + "L".join(f"{x(at) * SIZE:.1f} {y(p) * SIZE:.1f}" for at, p in run) + ("h0" if len(run) == 1 else "")
                     for run in runs)
         paths.append(f'<path class="{color}" d="{d}"/>')
-        last = runs[-1][-1]
         dots.append(f'<circle class="{color}" cx="{x(last[0]):.2%}" cy="{y(last[1]):.2%}" r="4"/>')
-        name, service = names[key], SERVICE_NAMES[key[0]]
-        rows.append(f'<li>{_key(color)}<span class="graph-name" title="{escape(name)}">{escape(name)}</span>'
-                    f'<span class="graph-service">{service}</span><span class="graph-value">{percent_text(last[1])}%</span></li>')
-        data.append({"name": name, "service": service, "color": color,
+        data.append({"name": name, "service": service_name, "color": color,
                      "values": [[at, percent_text(p)] for run in runs for at, p in run]})
     lines = "".join(f'<line x1="0" x2="100%" y1="{n * 25}%" y2="{n * 25}%"/>' for n in range(5))
     scale = "".join(f'<text x="100%" y="{n * 25}%" dy="0.35em">{top - top * n // 4}%</text>' for n in range(5))
     times = "".join(f'<text x="{x(t.timestamp()):.2%}" y="50%" dy="0.35em">{escape(text)}</text>'
                     for t, text in _ticks(DAYS[picked], now, zone, lang) if 0.01 <= x(t.timestamp()) <= 0.99)
     label = tr(lang, "Weekly usage, last {range}", range=tr(lang, picked)) + ": " + ", ".join(
-        f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs in series)
+        f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs in drawn)
     values = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
                          "series": data}, ensure_ascii=False, separators=(",", ":"))
     return (f'<section class="graph">{head}<div class="graph-body">'

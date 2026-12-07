@@ -77,11 +77,14 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.get("/healthz")[2], "ok\n")
         self.assertIn("--bg", self.get("/static/style.css")[2])
         self.assertIn("quotalens-mode", self.get("/static/mode.js")[2])
+        self.assertIn("quotalens-scroll", self.get("/static/scroll.js")[2])
+        self.assertTrue(body.endswith('<script src="/static/scroll.js"></script>\n</body>\n</html>'), body[-80:])
         # The logo by the name is the one the README shows; a change to one has to reach both.
         status, headers, logo = self.get("/static/logo.svg")
         self.assertEqual((status, headers["Content-Type"]), (200, "image/svg+xml"))
         self.assertEqual(logo, (Path(__file__).parents[1] / "docs" / "logo.svg").read_text())
         self.assertIn('<div class="brand"><img class="logo" src="/static/logo.svg" alt=""', body)
+        self.assertIn('<link rel="icon" href="/static/logo.svg" type="image/svg+xml">', body)
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/static/../app.py")
         e.exception.close()
@@ -283,6 +286,16 @@ class PageTest(unittest.TestCase):
                       '<a href="https://github.com/dor1a/quotalens" rel="noopener" title="GitHub" aria-label="GitHub">',
                       html)
         self.assertIn('</a></span><span class="zone">All times in Asia/Seoul</span></footer>', html)
+        bare = page.render([], NOW, ZoneInfo("Asia/Seoul"), "dev", powered_by=False)
+        self.assertIn('<footer class="foot"><span class="zone">All times in Asia/Seoul</span></footer>', bare)
+        self.assertNotIn("github.com", bare)
+
+    def test_the_setting_for_the_foot(self):
+        for value, shown in (("", True), ("true", True), ("True ", True), ("false", False), ("FALSE", False)):
+            with self.subTest(value):
+                self.assertIs(Config.from_env({"QUOTALENS_POWERED_BY": value}).powered_by, shown)
+        with self.assertRaises(ValueError):
+            Config.from_env({"QUOTALENS_POWERED_BY": "no"})
 
     def test_two_accounts_of_one_service_with_one_name_before_the_at_show_whole_emails(self):
         rows = [Reading("claude", "main", NOW, email="jhkim@example.com"),

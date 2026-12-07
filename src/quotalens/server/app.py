@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
 STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8",
           "window.js": "text/javascript; charset=utf-8", "graph.js": "text/javascript; charset=utf-8",
-          "logo.svg": "image/svg+xml"}
+          "scroll.js": "text/javascript; charset=utf-8", "logo.svg": "image/svg+xml"}
+MAX_FIELDS = 1000  # of a form or a query; the tag window has one for every account checked
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -56,12 +57,17 @@ class Refused(Exception):
         self.status = status
 
 
-def _fields(query: str) -> dict[str, str]:
-    """The fields of a form or a query, the first value of each."""
+def _values(query: str) -> dict[str, list[str]]:
+    """The fields of a form or a query with all their values."""
     try:
-        return {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=20).items()}
+        return urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=MAX_FIELDS)
     except ValueError:  # more fields than max_num_fields
         raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
+
+
+def _fields(query: str) -> dict[str, str]:
+    """The fields of a form or a query, the first value of each."""
+    return {name: values[0] for name, values in _values(query).items()}
 
 
 def _static() -> dict[str, bytes]:
@@ -223,11 +229,17 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
 
         def _page(self, session: Session | None, window: str = "") -> None:
             readings, at, lang = store.all(), clock(), self._lang()
-            query = self.requestline.split()[1].partition("?")[2]
-            drawn = graph.render(store.history, readings, at, config.timezone, lang, _fields(query).get("range", ""))
+            fields = self._query()
+            drawn = graph.render(store.history, readings, at, config.timezone, lang, fields.get("range", ""), fields.get("show", ""))
             html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
-                               lang, session is not None and session.admin, window, drawn, store.tags())
+                               lang, session is not None and session.admin, window, drawn, store.tags(), config.powered_by, self._view())
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _query(self) -> dict[str, str]:
+            return _fields(self.requestline.split()[1].partition("?")[2])
+
+        def _view(self) -> str:
+            return graph.view(self._query().get("range", ""), self._query().get("show", ""))
 
         def _lang(self) -> str:
             return i18n.pick(self._cookie(i18n.COOKIE))
@@ -249,25 +261,23 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             return next((r for r in store.all() if r.key == key), None)
 
         def _account_window(self, path: str) -> None:
-            """The windows for adding an account, tagging one and signing one out (window.py)."""
+            """The windows for adding an account, tagging accounts and signing one out (window.py)."""
             found = self._admin()
             if found is None:
                 return
             sid, session = found
             if path == "/accounts/new":
-                self._page(session, window.add(session.form_token, self._lang()))
+                self._page(session, window.add(session.form_token, self._lang(), self._view()))
             elif path in ("/accounts/tag", "/accounts/sign-out"):
-                target = self.requestline.split()[1]
-                reading = self._account(_fields(target.partition("?")[2]))
+                reading = self._account(self._query())
                 if reading is None:
-                    self._redirect("/")
+                    self._redirect(window.address("/", self._view()))
                     return
-                names = page.shown_names([r for r in store.all() if r.service == reading.service])
-                shown = names.get(reading.key, reading.account)
+                names = {reading.key: reading.account, **page.shown_names(store.all())}
                 if path == "/accounts/tag":
-                    asked = window.tag(*reading.key, shown, store.tags().get(reading.key, ""), session.form_token, self._lang())
+                    asked = window.tag(reading.key, names, store.tags(), session.form_token, self._lang(), self._view())
                 else:
-                    asked = window.sign_out(*reading.key, shown, session.form_token, self._lang())
+                    asked = window.sign_out(*reading.key, names[reading.key], session.form_token, self._lang(), self._view())
                 self._page(session, asked)
             else:
                 job = board.of(sid)
@@ -282,7 +292,8 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
         def _account_form(self, path: str) -> None:
             """The windows' forms. Each carries the session's form token: the cookie alone would
             also come with a form that another app on the same host sends."""
-            form = self._form()
+            values = self._form()
+            form = {name: value[0] for name, value in values.items()}
             found = self._admin()
             if found is None:
                 return
@@ -296,13 +307,13 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             elif path == "/accounts/code":
                 board.paste(sid, form.get("job", ""), form.get("code", "").strip())
             elif path == "/accounts/tag":
-                key = form.get("service", ""), form.get("account", "")
+                keys = {(service, account) for service, _, account in (name.partition(":") for name in values.get("account", []))}
                 try:
-                    store.tag(key, form.get("tag", ""))
+                    store.tag(keys, form.get("tag", ""))
                 except OSError as e:
-                    log.error("could not save the tag of %s: %s", "/".join(key), e)
+                    log.error("could not save a tag: %s", e)
                     raise Refused(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save the tag") from None
-                following = "/"
+                following = window.address("/", self._view())
             else:
                 if path == "/accounts/new":
                     kind, service, account = SIGN_IN, form.get("service", ""), ""
@@ -348,20 +359,20 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             self._send(HTTPStatus.OK, json.dumps({"jobs": [o.to_json() for o in orders]}).encode(), "application/json",
                        {"Cache-Control": "no-store"})
 
-        def _form(self) -> dict[str, str]:
+        def _form(self) -> dict[str, list[str]]:
             try:
-                return _fields(self._body().decode("ascii"))
+                return _values(self._body().decode("ascii"))
             except UnicodeDecodeError:
                 raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
 
         def _set_lang(self) -> None:
             """The globe menu's form: keep the language in a cookie and show the page again.
             It works signed out too; the cookie holds nothing but a language."""
-            code = self._form().get("lang", "")
+            code = self._form().get("lang", [""])[0]
             if i18n.pick(code) != code:
                 raise Refused(HTTPStatus.BAD_REQUEST, "unknown language")
             self._send(HTTPStatus.SEE_OTHER, b"", extra=[
-                ("Location", "/"), ("Cache-Control", "no-store"),
+                ("Location", window.address("/", self._view())), ("Cache-Control", "no-store"),
                 ("Set-Cookie", f"{i18n.COOKIE}={code}; Path=/; Max-Age={i18n.COOKIE_AGE}; HttpOnly; SameSite=Lax")])
 
         def _authorized(self) -> bool:

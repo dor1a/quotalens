@@ -1,5 +1,5 @@
 """The server's readings: the latest one per account and the account's tag, kept in one JSON file,
-and the history of the last 90 days in another next to it (history.py)."""
+and the history of the last year in another next to it (history.py)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import logging
 import os
 import threading
 import unicodedata
+from collections.abc import Collection
 from pathlib import Path
 
 from .files import replace_file, set_aside
@@ -121,16 +122,17 @@ class Store:
         with self._lock:
             return dict(self._tags)
 
-    def tag(self, key: Key, text: str) -> None:
-        """Gives an account a tag, or takes it away when the text is empty. Nothing happens for an
-        account that is not here. Raises OSError when the file cannot be written; nothing changes
+    def tag(self, keys: Collection[Key], text: str) -> None:
+        """Gives these accounts a tag, or takes theirs away when the text is empty. Accounts that
+        are not here are left out. Raises OSError when the file cannot be written; nothing changes
         then."""
         with self._lock:
-            if key not in self._readings:
+            here = [key for key in keys if key in self._readings]
+            if not here:
                 return
-            tags = {k: t for k, t in self._tags.items() if k != key}
+            tags = {k: t for k, t in self._tags.items() if k not in here}
             if text := clean_tag(text):
-                tags[key] = text
+                tags.update(dict.fromkeys(here, text))
             self._save(self._readings, tags)
 
     def _save(self, readings: dict[Key, Reading], tags: dict[Key, str]) -> None:
