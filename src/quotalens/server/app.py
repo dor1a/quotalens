@@ -230,7 +230,8 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
         def _page(self, session: Session | None, window: str = "") -> None:
             readings, at, lang = store.all(), clock(), self._lang()
             fields = self._query()
-            drawn = graph.render(store.history, readings, at, config.timezone, lang, fields.get("range", ""), fields.get("show", ""))
+            drawn = graph.render(store.history, readings, at, config.timezone, lang, fields.get("range", ""), fields.get("show", ""),
+                                 fields.get("sort", ""))
             html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
                                lang, session is not None and session.admin, window, drawn, store.tags(), config.powered_by, self._view())
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
@@ -239,7 +240,8 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             return _fields(self.requestline.split()[1].partition("?")[2])
 
         def _view(self) -> str:
-            return graph.view(self._query().get("range", ""), self._query().get("show", ""))
+            fields = self._query()
+            return graph.view(fields.get("range", ""), fields.get("show", ""), fields.get("sort", ""))
 
         def _lang(self) -> str:
             return i18n.pick(self._cookie(i18n.COOKIE))

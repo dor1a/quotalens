@@ -185,8 +185,8 @@ class GraphTest(unittest.TestCase):
         self.history.add(r)
         self.readings[key] = r
 
-    def render(self, picked="7d", lang="en", zone=None, show=""):
-        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked, show)
+    def render(self, picked="7d", lang="en", zone=None, show="", sort=""):
+        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked, show, sort)
 
     @staticmethod
     def data(page):
@@ -209,12 +209,12 @@ class GraphTest(unittest.TestCase):
         self.add(ago=83, percent=25, email="me@example.com")
         self.add(HOME, ago=1, percent=60.9)
         page = self.render()
-        first, second = self.data(page)["series"]  # the one that ends highest comes first
+        second, first = self.data(page)["series"]
         self.assertEqual((first["name"], first["service"], [v[1] for v in first["values"]]), ("home", "Codex", ["60"]))
         self.assertEqual((second["name"], second["service"], [v[1] for v in second["values"]]), ("me", "Claude", ["20", "25"]))
         self.assertIn('d="M500.0 800.0L506.0 750.0"', page)
         self.assertIn('h0"', page)  # a single point is a dot
-        self.assertIn('aria-label="Weekly usage, last 7d: home (Codex) 60%, me (Claude) 25%"', page)
+        self.assertIn('aria-label="Weekly usage, last 7d: me (Claude) 25%, home (Codex) 60%"', page)
         self.assertNotIn("style=", page)  # the Content-Security-Policy refuses it
 
     def test_an_account_without_a_weekly_window_has_no_line(self):
@@ -325,6 +325,26 @@ class GraphTest(unittest.TestCase):
         for show in ("gemini", "codex:gone", '"><b>', ",,"):
             with self.subTest(show):
                 self.assertEqual(self.render(show=show), everything)
+
+    def test_the_order_of_the_list(self):
+        self.add(("codex", "b"), percent=30)
+        self.assertNotIn("sort=", self.render())  # nothing to sort
+        for key, percent in ((("codex", "c"), 10), (("codex", "a"), 20), (("claude", "z"), 5), (("claude", "y"), 90)):
+            self.add(key, percent=percent, email="C@example.com" if key[1] == "c" else "")
+
+        def look(**picked):
+            page = self.render(**picked)
+            side = page.partition('<div class="graph-side">')[2]
+            return re.findall(r'<li><a [^>]*title="([^"]+)"', side), re.findall(r'<a href="([^"]+)"( aria-current="true")?>(By \w+)</a>', side), page
+
+        names, tabs, _ = look()
+        self.assertEqual((names, tabs), (list("yzabC"), [("/?range=7d", ' aria-current="true"', "By name"), ("/?range=7d&amp;sort=usage", "", "By usage")]))
+        names, tabs, page = look(sort="usage", show="codex")
+        self.assertEqual(names, list("baC"))
+        self.assertEqual(tabs, [("/?range=7d&amp;show=codex", "", "By name"), ("/?range=7d&amp;show=codex&amp;sort=usage", ' aria-current="true"', "By usage")])
+        for address in ("/?range=24h&amp;show=codex&amp;sort=usage", "/?range=7d&amp;sort=usage", "/?range=7d&amp;show=codex,codex:b&amp;sort=usage"):
+            self.assertIn(f'href="{address}"', page)
+        self.assertEqual(self.render(sort='"><b>'), self.render())
 
     def test_what_is_picked_stays_without_points_in_this_time(self):
         self.add(ago=1)

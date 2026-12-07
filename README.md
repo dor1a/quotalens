@@ -16,7 +16,7 @@
 - Reads the usage limits of each signed-in account: the share of each window used (five-hour, weekly, per model) and when it resets.
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
 - Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
-- Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list. The history starts with the first reading and is kept for a year.
+- Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list, which goes by name or by usage. The history starts with the first reading and is kept for a year.
 - Shows how many limit reset passes an account has left, when the service reports them.
 - Adds accounts, tags them and signs them out from the page, for people in an admin group.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.

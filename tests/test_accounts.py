@@ -313,7 +313,7 @@ class WindowsTest(HttpTest):
 
     def test_the_graph_stays_as_picked(self):
         self.store.put(Reading("claude", "work", WHEN))
-        view, shown = "range=24h&show=claude:work", "range=24h&amp;show=claude:work"
+        view, shown = "range=24h&show=claude:work&sort=usage", "range=24h&amp;show=claude:work&amp;sort=usage"
         page = self.request("GET", f"/?{view}", self.admin)[2]
         for address in (f"/accounts/tag?service=claude&amp;account=work&amp;{shown}", f"/accounts/sign-out?service=claude&amp;account=work&amp;{shown}",
                         f"/accounts/new?{shown}"):

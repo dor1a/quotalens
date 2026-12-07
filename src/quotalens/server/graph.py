@@ -28,6 +28,7 @@ from .window import SERVICE_NAMES
 
 DAYS = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
 DEFAULT = "7d"
+USAGE = "usage"  # the list with the highest first; else Claude before Codex and by name
 DATE_STEP = {30: 5, 90: 15}  # days between two dates under the graph
 WEEKDAYS = "월화수목금토일"
 COLORS = 8  # then the same colors with a dashed line, then gray
@@ -95,15 +96,16 @@ def _key(color: str) -> str:
     return f'<svg class="graph-key" viewBox="0 0 18 4" aria-hidden="true"><path class="{color}" d="M1 2h16"/></svg>'
 
 
-def view(picked: str, show: str) -> str:
+def view(picked: str, show: str, sort: str) -> str:
     """What is picked as the query of an address, for the links and forms that come back to the page."""
-    return urllib.parse.urlencode({name: value for name, value in (("range", picked if picked in DAYS else ""), ("show", show)) if value}, safe=":,")
+    fields = {"range": picked if picked in DAYS else "", "show": show, "sort": sort if sort == USAGE else ""}
+    return urllib.parse.urlencode({name: value for name, value in fields.items() if value}, safe=":,")
 
 
-def _link(picked: str, service: str = "", accounts: Collection[Key] = ()) -> str:
+def _link(sort: str, picked: str, service: str = "", accounts: Collection[Key] = ()) -> str:
     """The page with this much time and only these shown: show=codex or show=codex:home,codex:work."""
     show = ",".join(([service] if service else []) + [":".join(key) for key in sorted(accounts)])
-    return escape("/?" + urllib.parse.urlencode({"range": picked, **({"show": show} if show else {})}, safe=":,"))
+    return escape("/?" + view(picked, show, sort))
 
 
 def _tabs(label: str, tabs: list[tuple[str, str, bool]], name: str = "ranges") -> str:
@@ -113,9 +115,11 @@ def _tabs(label: str, tabs: list[tuple[str, str, bool]], name: str = "ranges") -
 
 
 def render(history: History, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str,
-           picked: str = DEFAULT, show: str = "") -> str:
+           picked: str = DEFAULT, show: str = "", sort: str = "") -> str:
     """The graph for the accounts on the page over the picked time. `show` names a service, accounts
-    (service:account) or both, with commas between them; names that are not on the page are left out."""
+    (service:account) or both, with commas between them; names that are not on the page are left out.
+    `sort` is the order of the list."""
+    link = functools.partial(_link, sort)
     picked = picked if picked in DAYS else DEFAULT
     seconds = DAYS[picked] * 24 * 3600
     end = now.timestamp()
@@ -134,18 +138,20 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
             if len(values) > BUCKETS:
                 runs = [_thin(run, start, seconds) for run in runs]
             series.append((key, _color(slot), runs))
-    series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end, the highest first
+    series.sort(key=lambda s: (list(SERVICE_NAMES).index(s[0][0]), names[s[0]].casefold(), s[0]))
+    if sort == USAGE:
+        series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end
     asked = {name.strip() for name in show.split(",")}
     services = [s for s in SERVICE_NAMES if any(r.service == s for r in readings)]
     service = next((s for s in services if s in asked), "")
     accounts = {r.key for r in readings if ":".join(r.key) in asked and service in ("", r.service)}
-    ranges = _tabs(tr(lang, "Time shown"), [(tr(lang, name), _link(name, service, accounts), name == picked) for name in DAYS])
+    ranges = _tabs(tr(lang, "Time shown"), [(tr(lang, name), link(name, service, accounts), name == picked) for name in DAYS])
     listed = [s for s in series if service in ("", s[0][0])]
     drawn = [s for s in listed if not accounts or s[0] in accounts]
     tabs = ""
     if len(services) > 1 or accounts:
-        tabs = _tabs(tr(lang, "Accounts shown"), [(tr(lang, "All"), _link(picked), not accounts and not service)] + [
-            (SERVICE_NAMES[s], _link(picked, s), not accounts and s == service) for s in services if len(services) > 1], "ranges graph-filter")
+        tabs = _tabs(tr(lang, "Accounts shown"), [(tr(lang, "All"), link(picked), not accounts and not service)] + [
+            (SERVICE_NAMES[s], link(picked, s), not accounts and s == service) for s in services if len(services) > 1], "ranges graph-filter")
     head = f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>{tabs}{ranges}</div>'
     if not drawn:
         text = "These accounts have no reading in this time." if series else "Nothing to draw yet. Every read adds a point."
@@ -164,7 +170,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
     for key, color, runs in listed:
         last, name, service_name = runs[-1][-1], names[key], SERVICE_NAMES[key[0]]
         off = accounts and key not in accounts
-        rows.append(f'<li><a href="{_link(picked, service, accounts ^ {key})}"{" class=\"graph-off\"" if off else ""}'
+        rows.append(f'<li><a href="{link(picked, service, accounts ^ {key})}"{" class=\"graph-off\"" if off else ""}'
                     f'{" aria-current=\"true\"" if key in accounts else ""} title="{escape(name)}">{_key(color)}'
                     f'<span class="graph-name">{escape(name)}</span><span class="graph-service">{service_name}</span>'
                     f'<span class="graph-value">{percent_text(last[1])}%</span></a></li>')
@@ -176,6 +182,8 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         dots.append(f'<circle class="{color}" cx="{x(last[0]):.2%}" cy="{y(last[1]):.2%}" r="4"/>')
         data.append({"name": name, "service": service_name, "color": color,
                      "values": [[at, percent_text(p)] for run in runs for at, p in run]})
+    order = _tabs(tr(lang, "Order of the list"), [(tr(lang, text), _link(by, picked, service, accounts), by == (sort if sort == USAGE else ""))
+                                                  for text, by in (("By name", ""), ("By usage", USAGE))]) if len(listed) > 1 else ""
     lines = "".join(f'<line x1="0" x2="100%" y1="{n * 25}%" y2="{n * 25}%"/>' for n in range(5))
     scale = "".join(f'<text x="100%" y="{n * 25}%" dy="0.35em">{top - top * n // 4}%</text>' for n in range(5))
     times = "".join(f'<text x="{x(t.timestamp()):.2%}" y="50%" dy="0.35em">{escape(text)}</text>'
@@ -191,4 +199,4 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
             f'<svg viewBox="0 0 {SIZE} {SIZE}" preserveAspectRatio="none" width="100%" height="100%">{"".join(paths)}</svg>'
             f'<line class="graph-cross" y1="0" y2="100%" visibility="hidden"/><g class="graph-dots">{"".join(dots)}</g></svg></div>'
             f'<svg class="graph-times" aria-hidden="true">{times}</svg>'
-            f'<ul class="graph-list">{"".join(rows)}</ul></div></section>')
+            f'<div class="graph-side">{order}<ul class="graph-list">{"".join(rows)}</ul></div></div></section>')
