@@ -94,7 +94,7 @@ class StoreTest(unittest.TestCase):
         when = dt.datetime(2026, 11, 26, 13, tzinfo=dt.timezone.utc)
         taken = self.path.with_name(f"readings.json.bad-{when:%Y%m%dT%H%M%S%f}Z")
         os.symlink("nowhere", taken)
-        with mock.patch("quotalens.store.dt") as fake:
+        with mock.patch("quotalens.files.dt") as fake:
             fake.datetime.now.return_value = when
             fake.timezone = dt.timezone
             with self.assertLogs("quotalens.store", "WARNING"):

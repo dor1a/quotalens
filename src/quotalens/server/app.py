@@ -19,7 +19,7 @@ from .. import __version__
 from ..jobs import DONE, FAILED, SIGN_IN, SIGN_OUT, Update
 from ..reading import SERVICES, Reading
 from ..store import Store
-from . import i18n, page, window
+from . import graph, i18n, page, window
 from .board import Board
 from .config import Config
 from .oidc import LOGIN_TTL, Session, SignIn, SignInError, SignInExpired
@@ -27,7 +27,8 @@ from .oidc import LOGIN_TTL, Session, SignIn, SignInError, SignInExpired
 log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
 STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8",
-          "window.js": "text/javascript; charset=utf-8", "logo.svg": "image/svg+xml"}
+          "window.js": "text/javascript; charset=utf-8", "graph.js": "text/javascript; charset=utf-8",
+          "logo.svg": "image/svg+xml"}
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -220,8 +221,11 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                            extra=[self._set_cookie(LOGIN_COOKIE, "", 0), ("Cache-Control", "no-store")])
 
         def _page(self, session: Session | None, window: str = "") -> None:
-            html = page.render(store.all(), clock(), config.timezone, __version__, session.user if session else None,
-                               self._lang(), session is not None and session.admin, window)
+            readings, at, lang = store.all(), clock(), self._lang()
+            query = self.requestline.split()[1].partition("?")[2]
+            drawn = graph.render(store.history, readings, at, config.timezone, lang, _fields(query).get("range", ""))
+            html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
+                               lang, session is not None and session.admin, window, drawn)
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
         def _lang(self) -> str:

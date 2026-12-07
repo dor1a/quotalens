@@ -16,6 +16,7 @@
 - Reads the usage limits of each signed-in account: the share of each window used (five-hour, weekly, per model) and when it resets.
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
 - Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
+- Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days. The history starts with the first reading and is kept for 90 days.
 - Shows how many limit reset passes an account has left, when the service reports them.
 - Adds accounts and signs them out from the page, for people in an admin group.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.
@@ -43,7 +44,7 @@ People in a group of `QUOTALENS_OIDC_ADMIN_GROUPS` see **Add account** at the to
 | -- | -- |
 | Add a Codex account | The window shows a link and a one-time code. Open the link, sign in to the account to watch and enter the code. Device code sign-in has to be turned on first in the ChatGPT security settings |
 | Add a Claude account | The window shows a link. Open it, sign in to the account to watch, and paste the code the browser shows back into the window |
-| Sign an account out | The watcher runs the tool's own logout and deletes the account's directory, and the line leaves the page |
+| Sign an account out | The watcher runs the tool's own logout and deletes the account's directory, and the line and its history leave the page |
 
 The account is named after its email up to the @ (`my_work@…` is `my-work`), and signing the same email in again replaces its earlier sign-in. The watcher runs the official CLI for all of this and asks the server for work every 2 seconds, so the server never connects to the watcher. The server keeps a pasted Claude code in memory until the watcher has it, 30 seconds at most, and does not log it.
 

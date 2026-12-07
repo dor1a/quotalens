@@ -1,0 +1,100 @@
+// The values under the pointer on the graph: a line at the nearest read and every account's
+// share at that time. The arrow keys move it when the graph has the focus.
+(function () {
+  "use strict";
+  document.addEventListener("DOMContentLoaded", function () {
+    var plot = document.querySelector("[data-graph]");
+    if (!plot) return;
+    var graph = JSON.parse(plot.getAttribute("data-graph"));
+    var cross = plot.querySelector(".graph-cross");
+    var tip = document.createElement("div");
+    tip.className = "graph-tip";
+    tip.hidden = true;
+    plot.appendChild(tip);
+    var clock = new Intl.DateTimeFormat(document.documentElement.lang, {
+      timeZone: graph.zone, month: "short", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    });
+    var times = [];
+    graph.series.forEach(function (s) { s.values.forEach(function (v) { times.push(v[0]); }); });
+    times.sort(function (a, b) { return a - b; });
+    var at = -1;
+
+    // The place of the entry nearest to a time in a list sorted by time.
+    function nearest(list, time, of) {
+      var low = 0, high = list.length - 1;
+      while (low < high) {
+        var middle = (low + high) >> 1;
+        if (of(list[middle]) < time) low = middle + 1; else high = middle;
+      }
+      return low > 0 && time - of(list[low - 1]) < of(list[low]) - time ? low - 1 : low;
+    }
+    function add(parent, tag, name, text) {
+      var el = document.createElement(tag);
+      el.className = name;
+      if (text) el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+    function hide() {
+      at = -1;
+      tip.hidden = true;
+      cross.setAttribute("visibility", "hidden");
+    }
+    function show(index) {
+      if (index === at) return;
+      at = index;
+      var time = times[index];
+      var place = (time - graph.start) / (graph.end - graph.start);
+      cross.setAttribute("x1", place * 100 + "%");
+      cross.setAttribute("x2", place * 100 + "%");
+      cross.setAttribute("visibility", "visible");
+      tip.textContent = "";
+      add(tip, "div", "graph-tip-time", clock.format(new Date(time * 1000)));
+      graph.series.map(function (s) {
+        return { series: s, value: s.values[nearest(s.values, time, function (v) { return v[0]; })] };
+      }).filter(function (r) {
+        return Math.abs(r.value[0] - time) <= graph.near;
+      }).sort(function (a, b) {
+        return b.value[1] - a.value[1];
+      }).forEach(function (r) {
+        var row = add(tip, "div", "graph-tip-row");
+        var key = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        key.setAttribute("class", "graph-key");
+        key.setAttribute("viewBox", "0 0 18 4");
+        var line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        line.setAttribute("class", r.series.color);
+        line.setAttribute("d", "M1 2h16");
+        key.appendChild(line);
+        row.appendChild(key);
+        add(row, "span", "graph-value", r.value[1] + "%");
+        add(row, "span", "graph-name", r.series.name);
+        add(row, "span", "graph-service", r.series.service);
+      });
+      tip.hidden = false;
+      // Beside the line, on the side with more room, and never past the graph's edge.
+      var width = plot.clientWidth, x = place * width;
+      var left = place > 0.5 ? x - tip.offsetWidth - 12 : x + 12;
+      tip.style.left = Math.max(0, Math.min(left, width - tip.offsetWidth)) + "px";
+    }
+    function follow(event) {
+      var box = plot.getBoundingClientRect();
+      var time = graph.start + (event.clientX - box.left) / box.width * (graph.end - graph.start);
+      show(nearest(times, time, function (t) { return t; }));
+    }
+    plot.addEventListener("pointermove", follow);
+    plot.addEventListener("pointerdown", follow);
+    plot.addEventListener("pointerleave", hide);
+    plot.addEventListener("blur", hide);
+    plot.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { hide(); return; }
+      var step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      if (at < 0) { show(times.length - 1); return; }
+      // Accounts read in one round count as one step.
+      var next = at;
+      while (times[next + step] !== undefined && Math.abs(times[next] - times[at]) < 60) next += step;
+      show(next);
+    });
+  });
+})();

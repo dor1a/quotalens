@@ -1,5 +1,6 @@
-"""The dashboard: summary tiles, then a section per service with one line per account and a bar
-for each limit window. English by default, Korean on request (i18n.py)."""
+"""The dashboard: summary tiles, the graph of the weekly windows, then a section per service with
+one line per account and a bar for each limit window. English by default, Korean on request
+(i18n.py)."""
 
 from __future__ import annotations
 
@@ -93,6 +94,12 @@ def _to_minute(when: dt.datetime) -> dt.datetime:
     return (when + dt.timedelta(seconds=30)).replace(second=0, microsecond=0)
 
 
+def percent_text(used: float) -> str:
+    """Rounded down, so a window shows 100 only when it is full. Codex can report more than 100;
+    past it the number is rounded up to a hundredth, so it never reads as just full."""
+    return f"{math.ceil(used * 100) / 100:g}" if used > 100 else str(math.floor(used))
+
+
 def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     if w.resets_at is None:
         reset = tr(lang, "reset time unknown")
@@ -103,15 +110,8 @@ def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> st
         shown = _to_minute(w.resets_at)
         reset = tr(lang, "resets in {span} · {time}", span=_span(shown - now, lang),
                    time=_clock(shown, now, zone, lang))
-    # Rounded down, so a window shows 100% only when it is full. Codex can report more than 100;
-    # past it the number is rounded up to a hundredth, so it never reads as just full, and the
-    # bar stops.
-    if w.used_percent > 100:
-        percent = f"{math.ceil(w.used_percent * 100) / 100:g}"
-        width = 100
-    else:
-        percent = str(math.floor(w.used_percent))
-        width = int(percent) // 5 * 5
+    percent = percent_text(w.used_percent)
+    width = min(math.floor(w.used_percent), 100) // 5 * 5
     return (f'<div class="win level-{_level(w.used_percent)}">'
             f'<div class="win-head"><span class="win-name">{escape(window_label(w, lang))}</span>'
             # "used" is spelled out: Codex's own /status shows the remaining share, so a bare
@@ -244,12 +244,13 @@ def _initial(user: str) -> str:
 
 
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
-           user: str | None = None, lang: str = "en", admin: bool = False, window: str = "") -> str:
-    """The whole page for these readings at `now`, in `lang`, with the signed-in user when
-    sign-in is on, the account buttons for an admin, and a window (window.py) over it. The page
-    loads itself again every minute, but not under a window, which that would close."""
+           user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "") -> str:
+    """The whole page for these readings at `now`, in `lang`, with the graph (graph.py) under the
+    tiles, the signed-in user when sign-in is on, the account buttons for an admin, and a window
+    (window.py) over it. The page loads itself again every minute, but not under a window, which
+    that would close."""
     if readings:
-        body = _summary(readings, now, lang) + "".join(_section(s, readings, now, zone, lang, admin) for s in SERVICES)
+        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, now, zone, lang, admin) for s in SERVICES)
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')

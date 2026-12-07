@@ -1,0 +1,159 @@
+"""The graph at the top of the page: each account's weekly window over the last day, week, month
+or three months. The server draws the lines as SVG; graph.js adds the values under the pointer.
+
+No style attributes, which the Content-Security-Policy refuses: places are SVG attributes and
+colors are classes."""
+
+from __future__ import annotations
+
+import datetime as dt
+import functools
+import json
+import math
+import statistics
+from html import escape
+from itertools import pairwise
+from zoneinfo import ZoneInfo
+
+from ..history import History, Point
+from ..reading import Reading, Window
+from .i18n import tr
+from .page import percent_text, shown_names, window_label
+from .window import SERVICE_NAMES
+
+DAYS = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
+DEFAULT = "7d"
+DATE_STEP = {30: 5, 90: 15}  # days between two dates under the graph
+WEEKDAYS = "월화수목금토일"
+COLORS = 8  # then the same colors with a dashed line, then gray
+BUCKETS = 240  # the parts of the graph's width that keep only their lowest and highest point
+GAP = 3 * 3600  # a line is broken where an account was not read for longer than this
+SIZE = 1000  # both sides of the lines' own coordinates, stretched to the graph's size
+
+Value = tuple[int, float]
+
+
+@functools.lru_cache(maxsize=256)
+def _weekly(name: str, length: int | None) -> bool:
+    """The window for all of an account's weekly use, not one model's."""
+    return window_label(Window(name, 0, None, length)) == "Weekly"
+
+
+def _values(points: list[Point]) -> list[Value]:
+    return [(at, share[1]) for at, windows in points if (share := next((w for w in windows if _weekly(w[0], w[2])), None))]
+
+
+def _thin(run: list[Value], start: float, seconds: float) -> list[Value]:
+    """At most two values for each part of the width, the lowest and the highest, so the height a
+    window reached before its reset stays. Both ends of the run always stay."""
+    buckets: dict[int, list[Value]] = {}
+    for value in run:
+        buckets.setdefault(int((value[0] - start) / seconds * BUCKETS), []).append(value)
+    kept = {run[0], run[-1]}
+    for bucket in buckets.values():
+        kept |= {min(bucket, key=lambda v: v[1]), max(bucket, key=lambda v: v[1])}
+    return sorted(kept)
+
+
+def _runs(values: list[Value], gap: float) -> list[list[Value]]:
+    """The values in runs without a gap between two of them."""
+    runs = [[values[0]]]
+    for before, value in pairwise(values):
+        if value[0] - before[0] > gap:
+            runs.append([])
+        runs[-1].append(value)
+    return runs
+
+
+def _ticks(days: int, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> list[tuple[dt.datetime, str]]:
+    """The times named under the graph: every 4 hours of a day, the days of a week by name, and
+    dates further apart for more."""
+    there = now.astimezone(zone or dt.timezone.utc)
+    if days == 1:
+        hour = there.replace(minute=0, second=0, microsecond=0, hour=there.hour // 4 * 4)
+        # Wall clock steps, so the names stay on 4 hours when the clocks change.
+        return [(t, f"{t:%H:%M}") for t in (hour - dt.timedelta(hours=4 * n) for n in range(7))]
+    midnight = there.replace(hour=0, minute=0, second=0, microsecond=0)
+    ticks = [midnight - dt.timedelta(days=n) for n in range(0, days + 1, DATE_STEP.get(days, 1))]
+    if days == 7:
+        return [(t, WEEKDAYS[t.weekday()] if lang == "ko" else f"{t:%a}") for t in ticks]
+    return [(t, f"{t.month}/{t.day}" if lang == "ko" else f"{t:%b} {t.day}") for t in ticks]
+
+
+def _color(slot: int) -> str:
+    if slot >= 2 * COLORS:
+        return "line-rest"
+    return f"line-{slot % COLORS + 1}" + (" line-dashed" if slot >= COLORS else "")
+
+
+def _key(color: str) -> str:
+    return f'<svg class="graph-key" viewBox="0 0 18 4" aria-hidden="true"><path class="{color}" d="M1 2h16"/></svg>'
+
+
+def render(history: History, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str,
+           picked: str = DEFAULT) -> str:
+    """The graph for the accounts on the page over the picked time."""
+    picked = picked if picked in DAYS else DEFAULT
+    seconds = DAYS[picked] * 24 * 3600
+    end = now.timestamp()
+    start = end - seconds
+    names = {}
+    for service in SERVICE_NAMES:
+        names |= shown_names([r for r in readings if r.service == service])
+    # Colors go by when an account was first read, so a new one leaves the others' as they are.
+    known = sorted((first, r.key) for r in readings if (first := history.first(r.key)) is not None)
+    series = []
+    for slot, (_, key) in enumerate(known):
+        values = [v for v in _values(history.since(key, start)) if v[0] <= end]
+        if values:
+            gap = max(GAP, 3 * statistics.median(b[0] - a[0] for a, b in pairwise(values))) if len(values) > 1 else GAP
+            runs = _runs(values, gap)
+            if len(values) > BUCKETS:
+                runs = [_thin(run, start, seconds) for run in runs]
+            series.append((key, _color(slot), runs))
+    series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end, the highest first
+    ranges = "".join(f'<a href="/?range={name}"{" aria-current=\"true\"" if name == picked else ""}>{escape(tr(lang, name))}</a>'
+                     for name in DAYS)
+    head = (f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>'
+            f'<nav class="ranges" aria-label="{escape(tr(lang, "Time shown"))}">{ranges}</nav></div>')
+    if not series:
+        return (f'<section class="graph">{head}<div class="graph-empty">'
+                f'{escape(tr(lang, "Nothing to draw yet. Every read adds a point."))}</div></section>')
+
+    # A window can go past 100%; the graph then reaches to the next hundred.
+    top = 100 * max(1, math.ceil(max(v[1] for _, _, runs in series for run in runs for v in run) / 100))
+
+    def x(at: float) -> float:
+        return (at - start) / seconds
+
+    def y(percent: float) -> float:
+        return 1 - percent / top
+
+    paths, dots, rows, data = [], [], [], []
+    for key, color, runs in series:
+        d = "".join("M" + "L".join(f"{x(at) * SIZE:.1f} {y(p) * SIZE:.1f}" for at, p in run) + ("h0" if len(run) == 1 else "")
+                    for run in runs)
+        paths.append(f'<path class="{color}" d="{d}"/>')
+        last = runs[-1][-1]
+        dots.append(f'<circle class="{color}" cx="{x(last[0]):.2%}" cy="{y(last[1]):.2%}" r="4"/>')
+        name, service = names[key], SERVICE_NAMES[key[0]]
+        rows.append(f'<li>{_key(color)}<span class="graph-name" title="{escape(name)}">{escape(name)}</span>'
+                    f'<span class="graph-service">{service}</span><span class="graph-value">{percent_text(last[1])}%</span></li>')
+        data.append({"name": name, "service": service, "color": color,
+                     "values": [[at, percent_text(p)] for run in runs for at, p in run]})
+    lines = "".join(f'<line x1="0" x2="100%" y1="{n * 25}%" y2="{n * 25}%"/>' for n in range(5))
+    scale = "".join(f'<text x="100%" y="{n * 25}%" dy="0.35em">{top - top * n // 4}%</text>' for n in range(5))
+    times = "".join(f'<text x="{x(t.timestamp()):.2%}" y="50%" dy="0.35em">{escape(text)}</text>'
+                    for t, text in _ticks(DAYS[picked], now, zone, lang) if 0.01 <= x(t.timestamp()) <= 0.99)
+    label = tr(lang, "Weekly usage, last {range}", range=tr(lang, picked)) + ": " + ", ".join(
+        f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs in series)
+    values = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
+                         "series": data}, ensure_ascii=False, separators=(",", ":"))
+    return (f'<section class="graph">{head}<div class="graph-body">'
+            f'<svg class="graph-scale" aria-hidden="true">{scale}</svg>'
+            f'<div class="graph-plot" tabindex="0" role="img" aria-label="{escape(label)}" data-graph="{escape(values)}">'
+            f'<svg class="graph-lines"><g class="graph-grid">{lines}</g>'
+            f'<svg viewBox="0 0 {SIZE} {SIZE}" preserveAspectRatio="none" width="100%" height="100%">{"".join(paths)}</svg>'
+            f'<line class="graph-cross" y1="0" y2="100%" visibility="hidden"/><g class="graph-dots">{"".join(dots)}</g></svg></div>'
+            f'<svg class="graph-times" aria-hidden="true">{times}</svg>'
+            f'<ul class="graph-list">{"".join(rows)}</ul></div></section>')

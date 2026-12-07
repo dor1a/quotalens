@@ -1,0 +1,294 @@
+import datetime as dt
+import html
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from quotalens.history import DAY, KEEP, History
+from quotalens.reading import Reading, Window
+from quotalens.server import graph
+from quotalens.store import Store
+
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 11, 26, 13, tzinfo=UTC)
+AT = int(NOW.timestamp())
+WORK, HOME = ("claude", "work"), ("codex", "home")
+
+
+def reading(key=WORK, ago=0.0, percent=50.0, **values):
+    """A reading from `ago` hours before NOW, named and sized as each service sends it."""
+    name = "seven_day" if key[0] == "claude" else "primary"
+    values = {"windows": (Window(name, percent, None, 10080),), **values}
+    return Reading(*key, NOW - dt.timedelta(hours=ago), **values)
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "data" / "readings.history.jsonl"
+
+    def open(self, at=AT):
+        return History(self.path, clock=lambda: at)
+
+    def shares(self, history, key=WORK):
+        return [(at - AT, windows[0][1]) for at, windows in history.since(key, 0)]
+
+    def test_points_survive_a_restart(self):
+        history = self.open()
+        for ago, percent in ((2, 10), (1, 20.5), (0, 30)):
+            history.add(reading(ago=ago, percent=percent))
+        history.add(reading(HOME, percent=7))
+        for h in (history, self.open()):
+            self.assertEqual(self.shares(h), [(-7200, 10), (-3600, 20.5), (0, 30)])
+            self.assertEqual(self.shares(h, HOME), [(0, 7)])
+            self.assertEqual((h.first(WORK), h.first(("codex", "none"))), (AT - 7200, None))
+            self.assertEqual(len(h.since(WORK, AT - 3600)), 2)
+        self.assertEqual(json.loads(self.path.read_text().splitlines()[0]), [AT - 7200, "claude", "work", [["seven_day", 10, 10080]]])
+
+    def test_what_is_left_out(self):
+        history = self.open()
+        history.add(reading(percent=10))
+        history.add(reading(percent=11))  # the same one sent again
+        history.add(reading(ago=1))
+        history.add(reading(HOME, windows=(), error="no answer"))
+        history.add(reading(HOME, ago=-1))  # from a clock an hour ahead
+        self.assertEqual((self.shares(history), self.shares(history, HOME)), ([(0, 10)], []))
+
+    def test_points_older_than_90_days_go(self):
+        history = self.open()
+        for ago, percent in ((KEEP / 3600 + 2, 1), (KEEP / 3600 + 1, 2), (KEEP / 3600 - 1, 3), (0, 4)):
+            history.add(reading(ago=ago, percent=percent))
+        self.assertEqual([p for _, p in self.shares(history)], [1, 3, 4])  # the account's first one stays
+        self.assertEqual(len(self.path.read_text().splitlines()), 3)
+        # Nothing was read for a year: what was there stays.
+        self.assertEqual(len(self.shares(self.open(AT + 365 * DAY))), 3)
+
+    def test_the_file_is_added_to_and_written_anew_once_a_day(self):
+        history = self.open()
+        with mock.patch("quotalens.history.replace_file", wraps=__import__("quotalens.files").files.replace_file) as anew:
+            for half_hours in range(96, -1, -1):
+                history.add(reading(ago=half_hours / 2))
+            self.assertEqual(anew.call_count, 2)
+        self.assertEqual(len(self.shares(self.open())), 97)
+
+    def test_broken_lines_are_left_out(self):
+        history = self.open()
+        history.add(reading(ago=1, percent=10))
+        good = self.path.read_text()
+        bad = ("{}", "[]", "nonsense", "\xff", f'[{AT},"claude","../x",[]]', f'["{AT}","claude","work",[]]', f'[{AT},"other","work",[]]',
+               f'[{AT},"claude","work",[["seven_day",NaN,10080]]]', f'[{AT},"claude","work",[["seven_day"]]]', f'[{AT},"claude",5,[]]',
+               f'[{AT},"claude","work",[["seven_day",5')
+        self.path.write_bytes((good + "\n".join(bad)).encode("latin-1"))
+        with self.assertLogs("quotalens.history", "WARNING") as logs:
+            history = self.open()
+        self.assertIn(f"{len(bad)} lines", logs.output[0])
+        history.add(reading(percent=20))
+        self.assertEqual(self.shares(self.open()), [(-3600, 10), (0, 20)])
+
+    def test_a_file_that_cannot_be_read_is_moved_aside(self):
+        self.path.mkdir(parents=True)
+        with self.assertLogs("quotalens.history", "ERROR"):
+            history = self.open()
+        history.add(reading())
+        self.assertEqual(len(self.shares(self.open())), 1)
+        self.assertEqual(len(list(self.path.parent.glob("*.bad-*"))), 1)
+
+    def test_a_failed_write_is_made_up_by_the_next(self):
+        history = self.open()
+        history.add(reading(ago=2, percent=10))
+        with mock.patch("quotalens.history.open", side_effect=OSError("disk full"), create=True), \
+                self.assertLogs("quotalens.history", "ERROR"):
+            history.add(reading(ago=1, percent=20))
+        self.assertEqual(len(self.shares(history)), 2)
+        history.add(reading(percent=30))
+        self.assertEqual([p for _, p in self.shares(self.open())], [10, 20, 30])
+
+    def test_a_forgotten_account_starts_anew(self):
+        history = self.open()
+        history.add(reading(ago=1, percent=10))
+        history.add(reading(HOME, ago=1, percent=40))
+        history.forget(WORK)
+        history.forget(("codex", "none"))
+        self.assertEqual((self.shares(history), self.shares(self.open())), ([], []))
+        history.add(reading(percent=20))
+        again = self.open()
+        self.assertEqual((self.shares(again), self.shares(again, HOME)), ([(0, 20)], [(-3600, 40)]))
+
+
+    def test_a_forgotten_account_leaves_the_file(self):
+        history = self.open()
+        history.add(reading(ago=1))
+        history.add(reading(HOME))
+        with mock.patch("quotalens.history.replace_file", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            history.forget(WORK)
+        self.assertEqual((len(self.shares(history)), len(self.shares(self.open()))), (1, 1))
+        history.forget(WORK)
+        self.assertNotIn("work", self.path.read_text())
+
+
+class StoreHistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.store = Store(Path(self.dir.name) / "readings.json")
+
+    def count(self, key=WORK):
+        return len(self.store.history.since(key, 0))
+
+    def test_good_readings_are_kept(self):
+        self.store.put(reading(ago=1))
+        self.store.put(reading(ago=0.5, windows=(), error="no answer"))
+        self.store.put(reading(ago=2))  # late
+        self.store.put(reading())
+        self.assertEqual(self.count(), 2)
+        self.assertEqual(sorted(p.name for p in Path(self.dir.name).iterdir()), ["readings.history.jsonl", "readings.json"])
+
+    def test_a_sign_out_takes_the_history_along(self):
+        self.store.put(reading(ago=1))
+        self.store.remove(WORK, NOW - dt.timedelta(hours=2))  # signed in again since
+        self.assertEqual(self.count(), 1)
+        self.store.remove(WORK, NOW)
+        self.assertEqual(self.count(), 0)
+
+    def test_another_account_under_the_same_name_starts_anew(self):
+        self.store.put(reading(ago=3, email="one@example.com"))
+        self.store.put(reading(ago=2))
+        self.store.put(reading(ago=1, email="one@example.com"))
+        self.assertEqual(self.count(), 3)
+        # A crash before the new reading is saved leaves neither account's points under the name.
+        with mock.patch.object(self.store, "_save", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.store.put(reading(email="two@example.com"))
+        self.assertEqual(len(Store(self.store.path).history.since(WORK, 0)), 0)
+        self.store.put(reading(email="two@example.com"))
+        self.assertEqual(self.count(), 1)
+
+
+class GraphTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.history = History(Path(self.dir.name) / "h.jsonl", clock=lambda: AT)
+        self.readings = {}
+
+    def add(self, key=WORK, ago=0.0, percent=50.0, **values):
+        r = reading(key, ago, percent, **values)
+        self.history.add(r)
+        self.readings[key] = r
+
+    def render(self, picked="7d", lang="en", zone=None):
+        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked)
+
+    @staticmethod
+    def data(page):
+        return json.loads(html.unescape(re.search(r'data-graph="([^"]*)"', page)[1]))
+
+    @staticmethod
+    def times(page):
+        return re.findall(r">([^<]+)</text>", page.partition('class="graph-times"')[2])
+
+    def test_without_points(self):
+        self.readings[WORK] = reading()
+        self.assertIn("Nothing to draw yet", self.render())
+        self.add(ago=48)
+        self.assertIn("Nothing to draw yet", self.render("24h"))
+        self.assertNotIn("Nothing to draw yet", self.render("7d"))
+
+    def test_a_line_per_account_from_the_weekly_window(self):
+        both = (Window("five_hour", 90, None, 300), Window("seven_day", 20, None, 10080), Window("seven_day_opus", 70, None, 10080))
+        self.add(ago=84, windows=both, email="me@example.com")
+        self.add(ago=83, percent=25, email="me@example.com")
+        self.add(HOME, ago=1, percent=60.9)
+        page = self.render()
+        first, second = self.data(page)["series"]  # the one that ends highest comes first
+        self.assertEqual((first["name"], first["service"], [v[1] for v in first["values"]]), ("home", "Codex", ["60"]))
+        self.assertEqual((second["name"], second["service"], [v[1] for v in second["values"]]), ("me", "Claude", ["20", "25"]))
+        self.assertIn('d="M500.0 800.0L506.0 750.0"', page)
+        self.assertIn('h0"', page)  # a single point is a dot
+        self.assertIn('aria-label="Weekly usage, last 7d: home (Codex) 60%, me (Claude) 25%"', page)
+        self.assertNotIn("style=", page)  # the Content-Security-Policy refuses it
+
+    def test_an_account_without_a_weekly_window_has_no_line(self):
+        self.add(windows=(Window("five_hour", 90, None, 300),))
+        self.assertIn("Nothing to draw yet", self.render())
+
+    def test_a_line_is_broken_where_nothing_was_read(self):
+        for ago in (20, 19.5, 19, 10, 9.5, 9):
+            self.add(ago=ago)
+        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', self.render("24h").partition("graph-plot")[2])[1].count("M"), 2)
+        # An account read every 6 hours has no gaps at that distance.
+        for ago in range(48, -1, -6):
+            self.add(HOME, ago=ago)
+        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', self.render().partition("graph-plot")[2])[1].count("M"), 1)
+
+    def test_three_months_show_a_gap_of_half_a_day(self):
+        for half_hours in range(90 * 48 - 1, -1, -1):
+            if not 1000 <= half_hours < 1024:
+                self.add(ago=half_hours / 2)
+        page = self.render("90d")
+        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', page.partition("graph-plot")[2])[1].count("M"), 2)
+        values = [v[0] for v in self.data(page)["series"][0]["values"]]
+        self.assertIn(AT - 1024 * 1800, values)
+        self.assertIn(AT - 999 * 1800, values)
+
+    def test_three_months_keep_the_highest_points(self):
+        for half_hours in range(90 * 48 - 1, -1, -1):
+            self.add(ago=half_hours / 2, percent=99 if half_hours == 2001 else half_hours % 336 / 10)
+        values = self.data(self.render("90d"))["series"][0]["values"]
+        self.assertLessEqual(len(values), 2 * graph.BUCKETS + 2)
+        self.assertIn([AT - 2001 * 1800, "99"], values)
+        self.assertEqual(values[-1], [AT, "0"])
+        self.assertEqual(values, sorted(values, key=lambda v: v[0]))
+
+    def test_past_100_the_scale_grows(self):
+        self.add(percent=100)
+        self.assertEqual(re.findall(r">(\d+%)</text>", self.render()), ["100%", "75%", "50%", "25%", "0%"])
+        self.add(HOME, percent=130.5)
+        self.assertEqual(re.findall(r">(\d+%)</text>", self.render()), ["200%", "150%", "100%", "50%", "0%"])
+
+    def test_the_times_below(self):
+        self.add()
+        seoul = ZoneInfo("Asia/Seoul")  # NOW is Thursday 22:00 there
+        self.assertEqual(self.times(self.render("24h", zone=seoul)), ["20:00", "16:00", "12:00", "08:00", "04:00", "00:00"])
+        self.assertEqual(self.times(self.render("7d", zone=seoul)), ["Thu", "Wed", "Tue", "Mon", "Sun", "Sat", "Fri"])
+        self.assertEqual(self.times(self.render("7d", "ko", seoul)), list("목수화월일토금"))
+        self.assertEqual(self.times(self.render("30d", zone=seoul)), ["Nov 26", "Nov 21", "Nov 16", "Nov 11", "Nov 6", "Nov 1"])
+        self.assertEqual(self.times(self.render("90d", "ko", seoul)), ["11/26", "11/11", "10/27", "10/12", "9/27", "9/12"])
+
+    def test_the_picked_time(self):
+        self.add()
+        for picked, shown in (("90d", "90d"), ("24h", "24h"), ("", "7d"), ("<b>", "7d")):
+            self.assertEqual(re.findall(r'range=(\w+)" aria-current="true"', self.render(picked)), [shown])
+        self.assertIn(">90일</a>", self.render(lang="ko"))
+
+    def test_colors_stay_when_accounts_come(self):
+        def colors():
+            return {s["name"]: s["color"] for s in self.data(self.render())["series"]}
+        self.add(("claude", "m"), ago=3, percent=10)
+        self.add(("claude", "z"), ago=2, percent=20)
+        before = colors()
+        self.add(("claude", "a"), ago=1, percent=99)
+        self.assertEqual(colors(), {**before, "a": "line-3"})
+        for n in range(14):
+            self.add(("codex", f"x{n:02}"), ago=0.9 - n / 100)
+        self.assertEqual([colors()[f"x{n:02}"] for n in (4, 5, 12, 13)], ["line-8", "line-1 line-dashed", "line-8 line-dashed", "line-rest"])
+
+    def test_colors_stay_when_the_first_points_are_older_than_90_days(self):
+        m, z = ("claude", "m"), ("claude", "z")
+        for key, days in ((m, 92), (z, 91), (z, 20), (m, 10), (m, 0), (z, 0)):
+            self.add(key, ago=days * 24)
+        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render("90d"))["series"]}, {"m": "line-1", "z": "line-2"})
+
+    def test_names_are_escaped(self):
+        self.add(email="<b>&\"'@example.com")
+        page = self.render()
+        self.assertNotIn("<b>", page)
+        self.assertEqual(self.data(page)["series"][0]["name"], "<b>&\"'")
+
+
+if __name__ == "__main__":
+    unittest.main()

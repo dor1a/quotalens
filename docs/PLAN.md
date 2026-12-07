@@ -36,6 +36,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills. One section per service. English by default, with a round language toggle above the light and dark one for Korean. Limit windows are named by their length, as Codex's `/status` does |
 | R8 | People sign in to the page with OpenID Connect against one provider (Keycloak at work), handled in the server on the standard library: authorization code with PKCE, the ID token's RS256 signature checked against the provider's keys, access by group. Sessions live in memory for 12 hours. The health check, static files and the watcher's endpoint stay outside the sign-in |
 | R9 | People in an admin group add accounts and sign them out on the page. The watcher asks the server for this work (P7), runs the official CLI's own login or logout without a terminal, and passes the link and Codex's one-time code to the page and Claude's pasted code back. A sign-in runs in a directory of its own and becomes the account only once it is done, named after its email |
+| R10 | A graph under the tiles shows each account's weekly window over 24 hours, 7, 30 or 90 days, 7 at first. The server keeps every window of every good reading for 90 days in a second file next to the readings, one JSON line each, only added to and written anew once a day. Signing an account out drops its history, and so does another email under the same name. The server draws the graph as SVG without a library |
 
 ### Proposed
 
@@ -97,7 +98,7 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | 2 | What the watcher image needs for Claude | Answered in M2: the Claude Code CLI alone, its native Linux build checked against the release manifest. About 400 MB, like the Codex CLI |
 | 3 | Fall back to `cachedUsageUtilization` in `~/.claude.json` | No extra reads, but the format is not documented and has internal field names |
 | 4 | One watcher for all accounts or one per account | One per account keeps sign-ins further apart; one for all is simpler to run |
-| 5 | How long readings are kept, and whether the page shows history | |
+| 5 | How long readings are kept, and whether the page shows history | Decided: R10 |
 | 6 | Notifications (a window nearly full, a reset, a sign-in about to end) | Discord, as the other tools here |
 | 7 | How a person signs in to the page | Decided: R8 |
 | 8 | "Done when" for M3 and M4 | |

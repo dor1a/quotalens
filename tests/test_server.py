@@ -201,6 +201,15 @@ class ServerTest(unittest.TestCase):
         self.assertIn("near limit", body)
         self.assertIn('class="w-90"', body)
 
+    def test_the_graph_takes_its_time_from_the_address(self):
+        self.assertNotIn('class="graph"', self.get("/")[2])  # no accounts
+        r = Reading("claude", "work", NOW - dt.timedelta(days=2), (Window("seven_day", 40, None, 10080),))
+        self.assertEqual(self.post(r.to_json(), self.token), 204)
+        self.assertIn('range=7d" aria-current="true"', self.get("/")[2])
+        self.assertIn("data-graph=", self.get("/?range=30d")[2])
+        self.assertIn("Nothing to draw yet", self.get("/?range=24h")[2])
+        self.assertIn("data-graph", self.get("/static/graph.js")[2])
+
     def test_posts_without_the_token_or_with_a_bad_body_are_refused(self):
         good = Reading("codex", "home", NOW, (Window("primary", 5),)).to_json()
         self.assertEqual(self.post(good), 401)

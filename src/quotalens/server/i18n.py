@@ -32,8 +32,8 @@ KO = {
         "코드가 다 복사되지 않았어요. 가운데 #까지 전부 복사해 주세요.",
     "This window closes by itself when the sign-in is done. Device code sign-in has to be turned on in the ChatGPT security settings first.":
         "로그인이 끝나면 이 창은 저절로 닫혀요. ChatGPT 보안 설정에서 기기 코드 로그인을 먼저 켜 둬야 해요.",
-    "This deletes the sign-in kept here and takes the account off the page. The account itself stays as it is.":
-        "여기 저장된 로그인을 지우고 이 페이지에서 계정을 빼요. 계정 자체는 그대로예요.",
+    "This deletes the sign-in kept here and takes the account and its graph off the page. The account itself stays as it is.":
+        "여기 저장된 로그인을 지우고 이 페이지에서 계정과 그래프 기록을 빼요. 계정 자체는 그대로예요.",
     "The sign-in could not start. The watcher log has the reason.": "로그인을 시작하지 못했어요. 이유는 watcher 로그에 있어요.",
     "The service did not accept the sign-in. Start again to get a new link.":
         "서비스가 로그인을 받아 주지 않았어요. 다시 시작하면 새 링크가 나와요.",
@@ -60,6 +60,14 @@ KO = {
     "within 3 days": "3일 안",
     "Reset passes": "리셋권",
     "left across accounts": "모든 계정에 남은 수",
+    "Weekly usage": "주간 사용량",
+    "Weekly usage, last {range}": "지난 {range} 주간 사용량",
+    "Time shown": "보여 줄 기간",
+    "24h": "24시간",
+    "7d": "7일",
+    "30d": "30일",
+    "90d": "90일",
+    "Nothing to draw yet. Every read adds a point.": "아직 그릴 값이 없어요. 읽을 때마다 점이 하나씩 쌓여요.",
     "No readings yet": "아직 읽은 값이 없어요",
     "The watcher sends one reading per account every interval.": "watcher가 주기마다 계정별로 읽은 값을 보내요.",
     "No {service} accounts yet.": "아직 {service} 계정이 없어요.",

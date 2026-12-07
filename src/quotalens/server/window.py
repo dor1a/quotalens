@@ -53,7 +53,7 @@ def sign_out_link(service: str, account: str) -> str:
 def sign_out(service: str, account: str, shown: str, token: str, lang: str) -> str:
     """Asks before an account is signed out."""
     body = (f'<p class="window-name">{escape(SERVICE_NAMES[service])} · {escape(shown)}</p>'
-            f'<p>{escape(tr(lang, "This deletes the sign-in kept here and takes the account off the page. The account itself stays as it is."))}</p>'
+            f'<p>{escape(tr(lang, "This deletes the sign-in kept here and takes the account and its graph off the page. The account itself stays as it is."))}</p>'
             f'<input type="hidden" name="service" value="{escape(service)}">'
             f'<input type="hidden" name="account" value="{escape(account)}">'
             f'<div class="window-foot"><a class="button" href="/" autofocus>{escape(tr(lang, "Cancel"))}</a>'

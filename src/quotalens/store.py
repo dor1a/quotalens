@@ -1,4 +1,5 @@
-"""The server's readings: the latest one per account, kept in one JSON file."""
+"""The server's readings: the latest one per account, kept in one JSON file, and the history of
+the last 90 days in another next to it (history.py)."""
 
 from __future__ import annotations
 
@@ -7,10 +8,11 @@ import datetime as dt
 import json
 import logging
 import os
-import tempfile
 import threading
 from pathlib import Path
 
+from .files import replace_file, set_aside
+from .history import History
 from .reading import Reading
 
 log = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ class Store:
         self._lock = threading.Lock()
         self._readings: dict[tuple[str, str], Reading] = self._load()
         self._removed: dict[tuple[str, str], dt.datetime] = {}  # when an account was signed out
+        self.history = History(self.path.with_suffix(".history.jsonl"))
 
     def _load(self) -> dict[tuple[str, str], Reading]:
         try:
@@ -48,20 +51,9 @@ class Store:
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
-            self._set_aside(e)
+            # The readings come back with the next reads.
+            log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, e, set_aside(self.path))
             return {}
-
-    def _set_aside(self, reason: Exception) -> None:
-        """Move an unreadable file out of the way, never over an earlier one. The readings come
-        back with the next reads."""
-        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        aside = self.path.with_name(f"{self.path.name}.bad-{stamp}")
-        n = 1
-        while os.path.lexists(aside):
-            aside = self.path.with_name(f"{self.path.name}.bad-{stamp}-{n}")
-            n += 1
-        os.replace(self.path, aside)
-        log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, reason, aside)
 
     def put(self, reading: Reading) -> bool:
         """Keep the reading unless the account was already read, tried or signed out later. Returns
@@ -71,7 +63,7 @@ class Store:
         that does not say the account's email keeps the one before. Raises OSError when the
         file cannot be written; nothing changes then."""
         with self._lock:
-            current = self._readings.get(reading.key)
+            current, sent = self._readings.get(reading.key), reading
             if current is not None and reading.read_at < _last(current):
                 return False
             if reading.key in self._removed and reading.read_at <= self._removed[reading.key]:
@@ -82,17 +74,24 @@ class Store:
                                               email=reading.email or current.email)
             elif not reading.email and current is not None and current.email:
                 reading = dataclasses.replace(reading, email=current.email)
+            # Another account signed in under this name. Its history goes before the reading is
+            # saved: a crash in between must not leave the old account's under the new one.
+            if current is not None and current.email and sent.email and sent.email != current.email:
+                self.history.forget(sent.key)
             readings = {**self._readings, reading.key: reading}
             self._save(readings)
             self._readings = readings
+            self.history.add(sent)
             return True
 
     def remove(self, key: tuple[str, str], at: dt.datetime) -> None:
-        """Forgets an account signed out at this time, unless it was read later: then it has been
-        signed in again since. A reading from before that still comes in is not kept either.
-        Raises OSError when the file cannot be written; nothing changes then."""
+        """Forgets an account signed out at this time, and its history, unless it was read later:
+        then it has been signed in again since. A reading from before that still comes in is not
+        kept either. Raises OSError when the file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(key)
+            if current is None or _last(current) <= at:
+                self.history.forget(key)
             if current is not None and _last(current) <= at:
                 readings = {k: r for k, r in self._readings.items() if k != key}
                 self._save(readings)
@@ -105,27 +104,5 @@ class Store:
             return sorted(self._readings.values(), key=lambda r: r.key)
 
     def _save(self, readings: dict[tuple[str, str], Reading]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        body = json.dumps({"format": FORMAT, "readings": [r.to_json() for _, r in sorted(readings.items())]},
-                          ensure_ascii=False, indent=1)
-        # A new name each time: a leftover or a link at a fixed name could point at the file itself.
-        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp")
-        temporary = Path(name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(body)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, self.path)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-        # The file is in place now; syncing its directory only makes the move itself durable.
-        try:
-            directory = os.open(self.path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError as e:
-            log.warning("could not sync %s: %s", self.path.parent, e)
+        replace_file(self.path, [json.dumps({"format": FORMAT, "readings": [r.to_json() for _, r in sorted(readings.items())]},
+                                            ensure_ascii=False, indent=1)])
