@@ -17,6 +17,11 @@ log = logging.getLogger(__name__)
 FORMAT = 1
 
 
+def _last(reading: Reading) -> dt.datetime:
+    """When the account was last read or tried."""
+    return max(reading.read_at, reading.tried_at or reading.read_at)
+
+
 class Store:
     """The latest reading of each account. Every change is written to a new temporary file next
     to the JSON file and moved over it, so a crash leaves the old file or the new one."""
@@ -25,6 +30,7 @@ class Store:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._readings: dict[tuple[str, str], Reading] = self._load()
+        self._removed: dict[tuple[str, str], dt.datetime] = {}  # when an account was signed out
 
     def _load(self) -> dict[tuple[str, str], Reading]:
         try:
@@ -58,7 +64,7 @@ class Store:
         log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, reason, aside)
 
     def put(self, reading: Reading) -> bool:
-        """Keep the reading unless the account was already read or tried later. Returns
+        """Keep the reading unless the account was already read, tried or signed out later. Returns
         whether it was kept. A failed read that brings no numbers keeps the numbers and the time
         of the reading before, takes its error and remembers when it was tried, so the page shows
         the last good numbers and a late good reading cannot clear a newer failure. A reading
@@ -66,7 +72,9 @@ class Store:
         file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(reading.key)
-            if current is not None and reading.read_at < max(current.read_at, current.tried_at or current.read_at):
+            if current is not None and reading.read_at < _last(current):
+                return False
+            if reading.key in self._removed and reading.read_at <= self._removed[reading.key]:
                 return False
             failed = reading.error and not reading.windows and reading.reset_passes is None
             if failed and current is not None:
@@ -78,6 +86,18 @@ class Store:
             self._save(readings)
             self._readings = readings
             return True
+
+    def remove(self, key: tuple[str, str], at: dt.datetime) -> None:
+        """Forgets an account signed out at this time, unless it was read later: then it has been
+        signed in again since. A reading from before that still comes in is not kept either.
+        Raises OSError when the file cannot be written; nothing changes then."""
+        with self._lock:
+            current = self._readings.get(key)
+            if current is not None and _last(current) <= at:
+                readings = {k: r for k, r in self._readings.items() if k != key}
+                self._save(readings)
+                self._readings = readings
+            self._removed[key] = max(at, self._removed.get(key, at))
 
     def all(self) -> list[Reading]:
         """Every account's latest reading, by service and then account."""

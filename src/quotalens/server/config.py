@@ -27,6 +27,8 @@ class Config:
     oidc_groups: tuple[str, ...] = ()  # any one of these lets a person in; empty lets everyone in
     public_url: str = ""  # the page's address as the browser sees it, without a trailing slash
     session_hours: int = 12
+    # Any one of these also lets a person add accounts and sign them out; empty lets nobody.
+    oidc_admin_groups: tuple[str, ...] = ()
 
     @property
     def sign_in(self) -> bool:
@@ -47,7 +49,8 @@ class Config:
         discovery = (env.get("QUOTALENS_OIDC_DISCOVERY_URL") or "").strip()
         client_id = (env.get("QUOTALENS_OIDC_CLIENT_ID") or "").strip()
         public_url = (env.get("QUOTALENS_PUBLIC_URL") or "").strip().rstrip("/")
-        groups = tuple(g.strip() for g in (env.get("QUOTALENS_OIDC_GROUPS") or "").split(",") if g.strip())
+        groups = _names(env.get("QUOTALENS_OIDC_GROUPS"))
+        admin_groups = _names(env.get("QUOTALENS_OIDC_ADMIN_GROUPS"))
         hours = (env.get("QUOTALENS_SESSION_HOURS") or "12").strip()
         if issuer:
             if not hours.isdigit() or not 0 < int(hours) <= MAX_SESSION_HOURS:
@@ -66,12 +69,16 @@ class Config:
                 raise ValueError(f"QUOTALENS_OIDC_DISCOVERY_URL needs an http or https URL, got {discovery!r}")
             discovery = discovery or issuer.rstrip("/") + "/.well-known/openid-configuration"
         else:
-            if client_id or groups:
+            if client_id or groups or admin_groups:
                 log.warning("QUOTALENS_OIDC_ISSUER is not set: sign-in is off and the page is open")
             hours = "12"  # unused without sign-in
         return cls(host or "0.0.0.0", int(port), env.get("QUOTALENS_DATA") or "/data/readings.json",
                    env.get("QUOTALENS_TOKEN") or "", zone, issuer, discovery, client_id,
-                   env.get("QUOTALENS_OIDC_CLIENT_SECRET") or "", groups, public_url, int(hours))
+                   env.get("QUOTALENS_OIDC_CLIENT_SECRET") or "", groups, public_url, int(hours), admin_groups)
+
+
+def _names(value: str | None) -> tuple[str, ...]:
+    return tuple(name.strip() for name in (value or "").split(",") if name.strip())
 
 
 def _web_url(value: str) -> bool:

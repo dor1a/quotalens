@@ -220,6 +220,27 @@ class AppServer:
         self.close()
 
 
+def _account(server: AppServer, version: str) -> dict[str, Any]:
+    """Starts the conversation and asks who is signed in; an empty dict for nobody."""
+    server.request("initialize", {"clientInfo": {"name": "quotalens", "title": "quotalens", "version": version}})
+    server.notify("initialized")
+    account = server.request("account/read", {"refreshToken": False})
+    signed_in = account.get("account") if isinstance(account, dict) else None
+    return signed_in if isinstance(signed_in, dict) else {}
+
+
+def email(home: Path, command: list[str], version: str, timeout: float) -> str:
+    """The address the account in this directory is signed in with, or "" when Codex does not say."""
+    env = {**os.environ, "CODEX_HOME": str(home)}
+    try:
+        with AppServer(command, env, time.monotonic() + max(timeout - CLEANUP, 0.1)) as server:
+            address = _account(server, version).get("email")
+    except CodexError as e:
+        log.warning("codex did not say who signed in: %s", e)
+        return ""
+    return address if is_email(address) else ""
+
+
 def read(name: str, home: Path, command: list[str], version: str, now: dt.datetime,
          timeout: float = TIMEOUT) -> Reading:
     """The account's limits as one Reading. Raises CodexError when they cannot be read."""
@@ -227,11 +248,8 @@ def read(name: str, home: Path, command: list[str], version: str, now: dt.dateti
         raise CodexError(login_hint(name))
     env = {**os.environ, "CODEX_HOME": str(home)}
     with AppServer(command, env, time.monotonic() + max(timeout - CLEANUP, 0.1)) as server:
-        server.request("initialize", {"clientInfo": {"name": "quotalens", "title": "quotalens", "version": version}})
-        server.notify("initialized")
-        account = server.request("account/read", {"refreshToken": False})
-        signed_in = account.get("account") if isinstance(account, dict) else None
-        if not isinstance(signed_in, dict) or signed_in.get("type") != "chatgpt":
+        signed_in = _account(server, version)
+        if signed_in.get("type") != "chatgpt":
             raise CodexError(login_hint(name))
         # The page shows the address; a missing or odd one leaves only the account's name.
         email = signed_in.get("email") if is_email(signed_in.get("email")) else ""

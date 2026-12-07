@@ -254,7 +254,7 @@ class PageTest(unittest.TestCase):
         # The name and then the sign-out button, the last thing on the line.
         self.assertIn('<span class="me"><span class="avatar" aria-hidden="true">J</span>'
                       '<span class="mono" title="jhkim">jhkim</span></span>'
-                      '<a class="signout" href="/logout">Sign out</a></div>', html)
+                      '<a class="button" href="/logout">Sign out</a></div>', html)
         # The title holds the whole name for when a long one is cut, escaped like the text.
         odd = page.render([], NOW, None, "dev", user='a"<b')
         self.assertIn('<span class="mono" title="a&quot;&lt;b">a&quot;&lt;b</span>', odd)

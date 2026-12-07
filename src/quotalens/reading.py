@@ -54,7 +54,7 @@ def _utc(value: object, what: str, optional: bool = True) -> dt.datetime | None:
     return value.astimezone(dt.timezone.utc)
 
 
-def _time(value: object) -> dt.datetime | None:
+def parse_time(value: object) -> dt.datetime | None:
     """An ISO 8601 time with its zone, or None. A time without a zone is refused: the watcher
     and the server may sit in different zones."""
     if value is None:
@@ -72,7 +72,7 @@ def _time(value: object) -> dt.datetime | None:
     return _utc(when, "time")
 
 
-def _text(when: dt.datetime | None) -> str | None:
+def time_text(when: dt.datetime | None) -> str | None:
     return None if when is None else when.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
@@ -100,14 +100,14 @@ class Window:
 
     def to_json(self) -> dict:
         return {"name": self.name, "used_percent": self.used_percent,
-                "resets_at": _text(self.resets_at), "length_minutes": self.length_minutes}
+                "resets_at": time_text(self.resets_at), "length_minutes": self.length_minutes}
 
     @classmethod
     def from_json(cls, data: object) -> Window:
         if not isinstance(data, dict):
             raise ValueError("window is not an object")
         try:
-            return cls(data["name"], data["used_percent"], _time(data.get("resets_at")), data.get("length_minutes"))
+            return cls(data["name"], data["used_percent"], parse_time(data.get("resets_at")), data.get("length_minutes"))
         except KeyError as e:
             raise ValueError(f"window is missing {e.args[0]}") from None
 
@@ -166,10 +166,10 @@ class Reading:
         return self.service, self.account
 
     def to_json(self) -> dict:
-        return {"service": self.service, "account": self.account, "read_at": _text(self.read_at),
+        return {"service": self.service, "account": self.account, "read_at": time_text(self.read_at),
                 "windows": [w.to_json() for w in self.windows], "error": self.error,
-                "login_expires_at": _text(self.login_expires_at), "reset_passes": self.reset_passes,
-                "reset_passes_expire_at": _text(self.reset_passes_expire_at), "tried_at": _text(self.tried_at),
+                "login_expires_at": time_text(self.login_expires_at), "reset_passes": self.reset_passes,
+                "reset_passes_expire_at": time_text(self.reset_passes_expire_at), "tried_at": time_text(self.tried_at),
                 "email": self.email}
 
     @classmethod
@@ -181,13 +181,13 @@ class Reading:
             windows = data.get("windows", [])
             if not isinstance(windows, list):
                 raise ValueError("windows is not a list")
-            read_at = _time(data["read_at"])
+            read_at = parse_time(data["read_at"])
             if read_at is None:
                 raise ValueError("read_at is missing")
             return cls(data["service"], data["account"], read_at,
                        tuple(Window.from_json(w) for w in windows), data.get("error", ""),
-                       _time(data.get("login_expires_at")), data.get("reset_passes"),
-                       _time(data.get("reset_passes_expire_at")), _time(data.get("tried_at")),
+                       parse_time(data.get("login_expires_at")), data.get("reset_passes"),
+                       parse_time(data.get("reset_passes_expire_at")), parse_time(data.get("tried_at")),
                        data.get("email", ""))
         except KeyError as e:
             raise ValueError(f"missing field: {e.args[0]}") from None

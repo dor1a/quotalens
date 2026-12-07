@@ -1,9 +1,11 @@
 """The watcher: reads each account's limits through the official tools and sends them to the
 server. Codex accounts are read through `codex app-server` (codex.py), Claude accounts through
-Claude Code's own `/usage` report (claude.py)."""
+Claude Code's own `/usage` report (claude.py). Accounts are signed in and out with the login
+command (__main__.py) or from the page (runner.py)."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -28,6 +30,10 @@ ACCOUNTS_DIR = "/accounts"  # one directory per account under <service>/<name>, 
 # The file each tool keeps its sign-in in, inside the account's directory: Claude Code's on Linux,
 # and Codex's with its default store (cli_auth_credentials_store = "file").
 SIGN_IN_FILES = {"claude": ".credentials.json", "codex": "auth.json"}
+# Neither sign-in needs a browser here. Codex prints a link and a one-time code to enter there;
+# Claude prints a link and reads the code the browser shows afterwards from its stdin.
+TOOL_ARGS = {("claude", "login"): ("auth", "login"), ("claude", "logout"): ("auth", "logout"),
+             ("codex", "login"): ("login", "--device-auth"), ("codex", "logout"): ("logout",)}
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,9 @@ class Config:
     accounts_dir: str = ACCOUNTS_DIR
     codex: str = "codex"  # the Codex CLI
     claude: str = "claude"  # the Claude Code CLI
+
+    def binary(self, service: str) -> str:
+        return self.codex if service == "codex" else self.claude
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -106,6 +115,23 @@ def account_home(accounts_dir: str, account: Account) -> Path:
     return Path(accounts_dir) / account.service / account.name
 
 
+def tool_command(binary: str, service: str, home: Path, action: str) -> tuple[list[str], dict[str, str]]:
+    """The service's own CLI signing this directory's account in or out: the arguments and the
+    environment."""
+    # The CLI starts in the account's directory, so a relative path to it is made whole first.
+    if os.sep in binary and not os.path.isabs(binary):
+        binary = os.path.abspath(binary)
+    env = {**os.environ, "CODEX_HOME": str(home)} if service == "codex" else claude.login_env(home)
+    return [binary, *TOOL_ARGS[service, action]], env
+
+
+def signed_in(accounts_dir: str, account: Account) -> bool:
+    """Whether the account's directory holds the service's sign-in file. Links do not count."""
+    home = account_home(accounts_dir, account)
+    sign_in = home / SIGN_IN_FILES[account.service]
+    return sign_in.is_file() and not any(p.is_symlink() for p in (sign_in, home, home.parent))
+
+
 def find_accounts(accounts_dir: str) -> tuple[Account, ...]:
     """Every account signed in under accounts_dir: a <service>/<name> directory with a name the
     watcher takes and the service's sign-in file in it, sorted so the order stays the same. A
@@ -122,13 +148,12 @@ def find_accounts(accounts_dir: str) -> tuple[Account, ...]:
         except OSError:  # no directory for this service yet
             continue
         for name in names:
-            sign_in = base / name / SIGN_IN_FILES[service]
-            if ACCOUNT_NAME.fullmatch(name) and sign_in.is_file() and not sign_in.is_symlink():
+            if ACCOUNT_NAME.fullmatch(name) and signed_in(accounts_dir, Account(service, name)):
                 found.append(Account(service, name))
     return tuple(found)
 
 
-def read_account(config: Config, account: Account, now: dt.datetime | None = None) -> Reading | None:
+def read_account(config: Config, account: Account, now: dt.datetime | None = None) -> Reading:
     """One account's limits, or a reading with the error when they cannot be read."""
     # Kept to the microsecond: the server orders a failure and a late success by this time.
     when = now or dt.datetime.now(dt.timezone.utc)
@@ -154,20 +179,28 @@ def read_account(config: Config, account: Account, now: dt.datetime | None = Non
     return reading
 
 
-def run_once(config: Config, stop: threading.Event | None = None) -> int:
+def read_and_send(config: Config, account: Account) -> bool:
+    """Read one account and send what was read, or why it could not be. Returns whether it was sent."""
+    reading = read_account(config, account)
+    try:
+        send(config, reading)
+    except (OSError, urllib.error.URLError) as e:
+        log.warning("could not send the reading of %s/%s: %s", account.service, account.name, e)
+        return False
+    return True
+
+
+def run_once(config: Config, stop: threading.Event | None = None, lock: threading.Lock | None = None) -> int:
     """Read every account and send what was read, until `stop` is set. Returns how many
     readings were sent. With no accounts set, every account signed in under the accounts
-    directory is read, looked up again each time so a new sign-in shows on the next round."""
+    directory is read, looked up again each time so a new sign-in shows on the next round.
+    `lock` is held for each account, so none is signed in or out from the page meanwhile."""
     sent = 0
     for account in config.accounts or find_accounts(config.accounts_dir):
         if stop is not None and stop.is_set():
             break
-        reading = read_account(config, account)
-        if reading is None:
-            continue
-        try:
-            send(config, reading)
-            sent += 1
-        except (OSError, urllib.error.URLError) as e:
-            log.warning("could not send the reading of %s/%s: %s", account.service, account.name, e)
+        with lock or contextlib.nullcontext():
+            # An account signed out since the round began must not come back as a failed read.
+            if config.accounts or signed_in(config.accounts_dir, account):
+                sent += read_and_send(config, account)
     return sent

@@ -1,4 +1,5 @@
-"""python -m quotalens.watcher [--once]: read the accounts every interval until stopped.
+"""python -m quotalens.watcher [--once]: read the accounts every interval until stopped, and do the
+account jobs the page asks for (runner.py).
 python -m quotalens.watcher login <service> <name>: sign one account in, once, into its own directory."""
 
 import argparse
@@ -11,7 +12,8 @@ from pathlib import Path
 
 from .. import __version__
 from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, SERVICES
-from . import ACCOUNTS_DIR, SIGN_IN_FILES, Account, Config, account_home, claude, run_once
+from . import ACCOUNTS_DIR, SIGN_IN_FILES, Account, Config, account_home, run_once, tool_command
+from .runner import Runner
 
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
@@ -48,18 +50,23 @@ def main(argv: list[str] | None = None) -> int:
     # The loop runs in a thread and this one waits for the signal with sigwait. A signal handler
     # that sets an Event can wait forever on a lock this thread already holds inside Event.wait.
     stop = threading.Event()
+    lock = threading.Lock()  # held while an account's directory is read or changed
+    runner = Runner(config, lock)
 
     def loop() -> None:
         while not stop.is_set():
-            run_once(config, stop)
+            run_once(config, stop, lock)
             stop.wait(config.interval)
 
-    worker = threading.Thread(target=loop, name="watch")
-    worker.start()
+    workers = [threading.Thread(target=loop, name="watch"), threading.Thread(target=runner.run, name="account-jobs")]
+    for worker in workers:
+        worker.start()
     received = signal.sigwait(STOP_SIGNALS)
     log.info("stopping on %s", signal.Signals(received).name)
     stop.set()
-    worker.join()
+    runner.close()
+    for worker in workers:
+        worker.join()
     return 0
 
 
@@ -85,24 +92,14 @@ def sign_in(service: str, name: str) -> int:
     except OSError as e:
         print(f"cannot make {home}: {e.strerror or e}", file=sys.stderr)
         return 1
-    if service == "codex":
-        binary = os.environ.get("QUOTALENS_CODEX") or "codex"
-        # Device-code sign-in: Codex prints a link and a one-time code; there is no browser here.
-        argv, env = [binary, "login", "--device-auth"], {**os.environ, "CODEX_HOME": str(home)}
-    else:
-        binary = os.environ.get("QUOTALENS_CLAUDE") or "claude"
-        # No browser here either: open the link it prints elsewhere, then paste the code back.
-        argv, env = [binary, "auth", "login"], claude.login_env(home)
-    # The sign-in starts in the account's directory, so a relative path to the tool is made whole first.
-    if os.sep in binary and not os.path.isabs(binary):
-        binary = os.path.abspath(binary)
-        argv[0] = binary
+    binary = os.environ.get(f"QUOTALENS_{service.upper()}") or service
+    argv, env = tool_command(binary, service, home, "login")
     print(f"Signing {service}/{name} in with its own directory {home}.", flush=True)
     try:
         os.chdir(home)
-        os.execvpe(binary, argv, env)
+        os.execvpe(argv[0], argv, env)
     except OSError as e:
-        print(f"cannot run {binary}: {e.strerror or e}", file=sys.stderr)
+        print(f"cannot run {argv[0]}: {e.strerror or e}", file=sys.stderr)
         return 1
     return 0  # not reached: exec replaces this process
 

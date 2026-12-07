@@ -55,6 +55,10 @@ class SignInError(Exception):
     """A sign-in that cannot finish. The message is shown to the person signing in."""
 
 
+class SignInExpired(SignInError):
+    """A sign-in that came back too late, or after another tab had started one of its own."""
+
+
 class ProviderRefused(OSError):
     """The provider answered with an error status. `doc` is the JSON body, if it had one, which
     the token endpoint fills with the reason (RFC 6749 section 5.2)."""
@@ -315,6 +319,7 @@ class Pending:
     nonce: str
     verifier: str
     started: float
+    again: bool = False  # the page started it in place of one that had expired
 
 
 @dataclass(frozen=True)
@@ -322,6 +327,8 @@ class Session:
     user: str
     id_token: str
     expires: float
+    admin: bool = False  # may add accounts and sign them out
+    form_token: str = ""  # sent back by every form that changes something, against forged requests
 
 
 class Expiring:
@@ -372,11 +379,11 @@ class SignIn:
         self.redirect_uri = config.public_url + "/oidc/callback"
         self.secure = urllib.parse.urlsplit(config.public_url).scheme == "https"
 
-    def start(self) -> tuple[str, str]:
+    def start(self, again: bool = False) -> tuple[str, str]:
         """(state, the provider's sign-in address) for a new sign-in."""
         endpoints = self.provider.endpoints()
         nonce, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
-        state = self._pending.add(Pending(nonce, verifier, self._clock()), self._clock() + LOGIN_TTL)
+        state = self._pending.add(Pending(nonce, verifier, self._clock(), again), self._clock() + LOGIN_TTL)
         query = urllib.parse.urlencode({
             "response_type": "code",
             "client_id": self.config.oidc_client_id,
@@ -390,25 +397,37 @@ class SignIn:
         joiner = "&" if urllib.parse.urlsplit(endpoints.authorize).query else "?"
         return state, endpoints.authorize + joiner + query
 
+    def restart(self, expired: SignInExpired, state: str) -> tuple[str, str]:
+        """Starts a sign-in in place of the expired one with this state. Only once in a row: a
+        browser that keeps no cookies would go back and forth to the provider for ever, so the
+        second time the error itself is raised."""
+        pending = self._pending.get(state)
+        if pending is not None and pending.again:
+            raise expired
+        log.info("started a sign-in again: %s", expired)
+        return self.start(again=True)
+
     def finish(self, state: str, cookie_state: str, code: str) -> str:
         """The new session's id, once the code is exchanged and its ID token checks out."""
         # The state must come back in the browser that started the sign-in (RFC 6749 10.12).
         if (not state or not cookie_state or not state.isascii() or not cookie_state.isascii()
                 or not hmac.compare_digest(state.encode(), cookie_state.encode())):
-            raise SignInError("this sign-in was started in another browser or has expired; sign in again")
+            raise SignInExpired("this sign-in was started in another browser or has expired; sign in again")
         pending = self._pending.drop(state)
         if pending is None:
-            raise SignInError("this sign-in has expired; sign in again")
+            raise SignInExpired("this sign-in has expired; sign in again")
         if not code:
             raise SignInError("the sign-in provider sent no code")
         claims, id_token = self._exchange(code, pending)
-        if not allowed(claims, self.config.oidc_groups):
-            log.warning("sign-in refused for %s: not in %s", display_name(claims), ", ".join(self.config.oidc_groups))
+        admin = bool(self.config.oidc_admin_groups) and allowed(claims, self.config.oidc_admin_groups)
+        if not admin and not allowed(claims, self.config.oidc_groups):
+            log.warning("sign-in refused for %s: not in %s", display_name(claims),
+                        ", ".join(self.config.oidc_groups + self.config.oidc_admin_groups))
             raise SignInError("your account is not in a group allowed to see this page")
         user = display_name(claims)
-        log.info("signed in: %s", user)
+        log.info("signed in: %s%s", user, " (admin)" if admin else "")
         expires = self._clock() + self.config.session_hours * 3600
-        return self._sessions.add(Session(user, id_token, expires), expires)
+        return self._sessions.add(Session(user, id_token, expires, admin, secrets.token_urlsafe(32)), expires)
 
     def _exchange(self, code: str, pending: Pending) -> tuple[dict[str, Any], str]:
         endpoints = self.provider.endpoints()

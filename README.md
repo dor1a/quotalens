@@ -17,6 +17,7 @@
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
 - Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
 - Shows how many limit reset passes an account has left, when the service reports them.
+- Adds accounts and signs them out from the page, for people in an admin group.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.
 
 ## How it reads the limits
@@ -34,6 +35,20 @@ It never copies a token out of a tool or calls the services' endpoints on its ow
 
 Sign each account in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine. With `QUOTALENS_ACCOUNTS` empty, it reads every account signed in there and looks again on each round, so a new sign-in shows on the next read. To read only some of them, list those instead (`claude:work,codex:home`).
 
+### From the page
+
+People in a group of `QUOTALENS_OIDC_ADMIN_GROUPS` see **Add account** at the top of the page and **Sign out account** on each line. This needs sign-in to the page and an empty `QUOTALENS_ACCOUNTS`.
+
+| | What happens |
+| -- | -- |
+| Add a Codex account | The window shows a link and a one-time code. Open the link, sign in to the account to watch and enter the code. Device code sign-in has to be turned on first in the ChatGPT security settings |
+| Add a Claude account | The window shows a link. Open it, sign in to the account to watch, and paste the code the browser shows back into the window |
+| Sign an account out | The watcher runs the tool's own logout and deletes the account's directory, and the line leaves the page |
+
+The account is named after its email up to the @ (`my_work@…` is `my-work`), and signing the same email in again replaces its earlier sign-in. The watcher runs the official CLI for all of this and asks the server for work every 2 seconds, so the server never connects to the watcher. The server keeps a pasted Claude code in memory until the watcher has it, 30 seconds at most, and does not log it.
+
+### From a terminal
+
 ```sh
 docker compose -f deploy/compose/compose.yaml run --rm watcher login codex home
 docker compose -f deploy/compose/compose.yaml run --rm watcher login claude work
@@ -45,7 +60,7 @@ Claude prints a link. Open it on any device and sign in to the account to watch;
 
 ## Signing in to the page
 
-The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs people in with OpenID Connect (authorization code with PKCE) and checks the ID token's RS256 signature itself. That check does not make plain HTTP safe, since the server reads the provider's keys and trades the code and the client secret over the same connections. Reach the provider over HTTPS, or over plain HTTP only on a network you trust, as the sign-in test below does on its compose network. `/healthz`, `/static/` and the watcher's `POST /api/readings` stay outside the sign-in.
+The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs people in with OpenID Connect (authorization code with PKCE) and checks the ID token's RS256 signature itself. That check does not make plain HTTP safe, since the server reads the provider's keys and trades the code and the client secret over the same connections. Reach the provider over HTTPS, or over plain HTTP only on a network you trust, as the sign-in test below does on its compose network. `/healthz`, `/static/` and the watcher's `POST /api/readings` and `POST /api/jobs` stay outside the sign-in.
 
 | Variable | |
 | -- | -- |
@@ -53,10 +68,11 @@ The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs
 | `QUOTALENS_OIDC_DISCOVERY_URL` | Where the server reads the provider's configuration, when it reaches the provider at another address. Defaults to the issuer's `/.well-known/openid-configuration` |
 | `QUOTALENS_OIDC_CLIENT_ID`, `QUOTALENS_OIDC_CLIENT_SECRET` | The client. Leave the secret empty for a public client |
 | `QUOTALENS_OIDC_GROUPS` | Comma-separated groups from the token's `groups` claim; a person in any one gets in. Empty lets in anyone the provider signs in |
+| `QUOTALENS_OIDC_ADMIN_GROUPS` | Groups whose people can also add accounts and sign them out; they see the page too. Empty lets nobody |
 | `QUOTALENS_PUBLIC_URL` | The page's address as browsers see it. The callback is `/oidc/callback` under it |
 | `QUOTALENS_SESSION_HOURS` | How long a sign-in lasts, 12 by default. Sessions are kept in memory, so a restart signs everyone out |
 
-`deploy/compose/compose.sso.yaml` runs the page against a local Keycloak with test users for trying this out.
+`deploy/compose/compose.sso.yaml` runs the page against a local Keycloak with test users for trying this out: `alice` is an admin, `carol` can only look and `bob` is refused. Each one's password is the name.
 
 ## Use it with your own accounts
 

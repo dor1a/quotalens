@@ -9,6 +9,7 @@ services:
       QUOTALENS_OIDC_CLIENT_ID: quotalens
       QUOTALENS_OIDC_CLIENT_SECRET: local-test-only
       QUOTALENS_OIDC_GROUPS: quotalens
+      QUOTALENS_OIDC_ADMIN_GROUPS: quotalens-admin
       QUOTALENS_PUBLIC_URL: http://127.0.0.1:${QUOTALENS_PORT:-9990}
       QUOTALENS_SESSION_HOURS: "12"
     depends_on:

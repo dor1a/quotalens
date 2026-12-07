@@ -35,6 +35,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R6 | The server keeps each account's latest reading in one JSON file, written to a temporary file and moved over the old one. No database |
 | R7 | The page follows the system's light or dark setting, with a round toggle at the bottom right that remembers a choice in the browser. Grayscale, summary tiles and one line per account, small status pills. One section per service. English by default, with a round language toggle above the light and dark one for Korean. Limit windows are named by their length, as Codex's `/status` does |
 | R8 | People sign in to the page with OpenID Connect against one provider (Keycloak at work), handled in the server on the standard library: authorization code with PKCE, the ID token's RS256 signature checked against the provider's keys, access by group. Sessions live in memory for 12 hours. The health check, static files and the watcher's endpoint stay outside the sign-in |
+| R9 | People in an admin group add accounts and sign them out on the page. The watcher asks the server for this work (P7), runs the official CLI's own login or logout without a terminal, and passes the link and Codex's one-time code to the page and Claude's pasted code back. A sign-in runs in a directory of its own and becomes the account only once it is done, named after its email |
 
 ### Proposed
 

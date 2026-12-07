@@ -4,6 +4,9 @@
   "groups": [
     {
       "name": "quotalens"
+    },
+    {
+      "name": "quotalens-admin"
     }
   ],
   "users": [
@@ -18,6 +21,25 @@
         {
           "type": "password",
           "value": "alice",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/quotalens",
+        "/quotalens-admin"
+      ]
+    },
+    {
+      "username": "carol",
+      "enabled": true,
+      "email": "carol@example.com",
+      "emailVerified": true,
+      "firstName": "Carol",
+      "lastName": "Test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "carol",
           "temporary": false
         }
       ],

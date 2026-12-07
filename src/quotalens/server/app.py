@@ -1,5 +1,6 @@
 """The server's HTTP side, on the standard library: the page, its static files, a health check,
-POST /api/readings for the watcher, and the sign-in routes when OpenID Connect is on."""
+POST /api/readings and /api/jobs for the watcher, and, when OpenID Connect is on, the sign-in
+routes and the windows for adding accounts and signing them out."""
 
 from __future__ import annotations
 
@@ -15,16 +16,18 @@ from importlib import resources
 from typing import Callable
 
 from .. import __version__
-from ..reading import Reading
+from ..jobs import DONE, FAILED, SIGN_IN, SIGN_OUT, Update
+from ..reading import SERVICES, Reading
 from ..store import Store
-from . import i18n, page
+from . import i18n, page, window
+from .board import Board
 from .config import Config
-from .oidc import LOGIN_TTL, SignIn, SignInError
+from .oidc import LOGIN_TTL, Session, SignIn, SignInError, SignInExpired
 
 log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
 STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8",
-          "logo.svg": "image/svg+xml"}
+          "window.js": "text/javascript; charset=utf-8", "logo.svg": "image/svg+xml"}
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -38,6 +41,9 @@ MAX_TRAILERS = 32
 SESSION_COOKIE = "quotalens_session"
 LOGIN_COOKIE = "quotalens_login"
 SIGN_IN_PATHS = ("/login", "/oidc/callback", "/logout")
+# Adding accounts and signing them out, for people in an admin group; missing when sign-in is off.
+ACCOUNT_WINDOWS = ("/accounts/new", "/accounts/sign-out", "/accounts/job", "/accounts/job/mark")
+ACCOUNT_FORMS = ("/accounts/new", "/accounts/sign-out", "/accounts/code", "/accounts/close")
 
 
 class Refused(Exception):
@@ -48,18 +54,27 @@ class Refused(Exception):
         self.status = status
 
 
+def _fields(query: str) -> dict[str, str]:
+    """The fields of a form or a query, the first value of each."""
+    try:
+        return {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=20).items()}
+    except ValueError:  # more fields than max_num_fields
+        raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
+
+
 def _static() -> dict[str, bytes]:
     files = resources.files(__package__).joinpath("static")
     return {name: files.joinpath(name).read_bytes() for name in STATIC}
 
 
 def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | None = None,
-                 signin: SignIn | None = None):
+                 signin: SignIn | None = None, board: Board | None = None):
     """The request handler class for one server, bound to its settings and store."""
     static = _static()
     clock = now or (lambda: dt.datetime.now(dt.timezone.utc))
     if signin is None and config.sign_in:
         signin = SignIn(config)
+    board = board or Board()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "quotalens"
@@ -128,17 +143,16 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             path = self._path()
             if path in SIGN_IN_PATHS and signin is not None:
                 self._sign_in_route(path)
+            elif path in ACCOUNT_WINDOWS and signin is not None:
+                self._account_window(path)
             elif path == "/":
-                user = None
+                session = None
                 if signin is not None:
                     session = signin.session(self._cookie(SESSION_COOKIE))
                     if session is None:
                         self._redirect("/login")
                         return
-                    user = session.user
-                lang = i18n.pick(self._cookie(i18n.COOKIE))
-                html = page.render(store.all(), clock(), config.timezone, __version__, user, lang)
-                self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+                self._page(session)
             elif path == "/healthz":
                 self._send(HTTPStatus.OK, b"ok\n")
             elif path.startswith("/static/") and path[len("/static/"):] in STATIC:
@@ -161,9 +175,9 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             secure = "; Secure" if signin is not None and signin.secure else ""
             return "Set-Cookie", f"{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
 
-        def _redirect(self, location: str, cookies: list[tuple[str, str]] | None = None) -> None:
-            self._send(HTTPStatus.FOUND, b"", extra=[("Location", location), ("Cache-Control", "no-store"),
-                                                     *(cookies or [])])
+        def _redirect(self, location: str, cookies: list[tuple[str, str]] | None = None,
+                      status: HTTPStatus = HTTPStatus.FOUND) -> None:
+            self._send(status, b"", extra=[("Location", location), ("Cache-Control", "no-store"), *(cookies or [])])
 
         def _sign_in_route(self, path: str) -> None:
             assert signin is not None
@@ -184,28 +198,149 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                         return
                     first = {name: values[0] for name, values in query.items()}
                     clear = self._set_cookie(LOGIN_COOKIE, "", 0)
-                    if "error" in first:
-                        log.warning("the provider ended the sign-in: %s", first["error"][:100])
-                        self._send(HTTPStatus.FORBIDDEN, b"the sign-in provider ended the sign-in\n",
-                                   extra=[clear, ("Cache-Control", "no-store")])
+                    try:
+                        if first.get("error_description") == "authentication_expired":
+                            # Keycloak's own word for it, when another tab has signed in meanwhile.
+                            raise SignInExpired("this sign-in has expired; sign in again")
+                        if "error" in first:
+                            log.warning("the provider ended the sign-in: %s", first["error"][:100])
+                            raise SignInError("the sign-in provider ended the sign-in")
+                        sid = signin.finish(first.get("state", ""), self._cookie(LOGIN_COOKIE), first.get("code", ""))
+                    except SignInExpired as e:
+                        state, location = signin.restart(e, first.get("state", ""))
+                        self._redirect(location, [self._set_cookie(LOGIN_COOKIE, state, LOGIN_TTL)])
                         return
-                    sid = signin.finish(first.get("state", ""), self._cookie(LOGIN_COOKIE), first.get("code", ""))
                     self._redirect("/", [clear, self._set_cookie(SESSION_COOKIE, sid, config.session_hours * 3600)])
                 else:
+                    board.close(self._cookie(SESSION_COOKIE))
                     location = signin.sign_out(self._cookie(SESSION_COOKIE))
                     self._redirect(location, [self._set_cookie(SESSION_COOKIE, "", 0)])
             except SignInError as e:
                 self._send(HTTPStatus.FORBIDDEN, f"{e}\n".encode(),
                            extra=[self._set_cookie(LOGIN_COOKIE, "", 0), ("Cache-Control", "no-store")])
 
+        def _page(self, session: Session | None, window: str = "") -> None:
+            html = page.render(store.all(), clock(), config.timezone, __version__, session.user if session else None,
+                               self._lang(), session is not None and session.admin, window)
+            self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _lang(self) -> str:
+            return i18n.pick(self._cookie(i18n.COOKIE))
+
+        def _admin(self) -> tuple[str, Session] | None:
+            """The session's id and the session, when it may change accounts. Without a session
+            the browser is sent to sign in and this is None."""
+            sid = self._cookie(SESSION_COOKIE)
+            session = signin.session(sid) if signin is not None else None
+            if session is None:
+                self._redirect("/login", status=HTTPStatus.SEE_OTHER)
+                return None
+            if not session.admin:
+                raise Refused(HTTPStatus.FORBIDDEN, "your account is not in a group allowed to change accounts")
+            return sid, session
+
+        def _account(self, values: dict[str, str]) -> Reading | None:
+            key = values.get("service", ""), values.get("account", "")
+            return next((r for r in store.all() if r.key == key), None)
+
+        def _account_window(self, path: str) -> None:
+            """The windows for adding an account and signing one out (window.py)."""
+            found = self._admin()
+            if found is None:
+                return
+            sid, session = found
+            if path == "/accounts/new":
+                self._page(session, window.add(session.form_token, self._lang()))
+            elif path == "/accounts/sign-out":
+                target = self.requestline.split()[1]
+                reading = self._account(_fields(target.partition("?")[2]))
+                if reading is None:
+                    self._redirect("/")
+                    return
+                shown = page.shown_names([r for r in store.all() if r.service == reading.service])
+                self._page(session, window.sign_out(reading.service, reading.account,
+                                                    shown.get(reading.key, reading.account), session.form_token, self._lang()))
+            else:
+                job = board.of(sid)
+                if path == "/accounts/job/mark":
+                    self._send(HTTPStatus.OK, f"{'none' if job is None else job.mark}\n".encode(),
+                               extra={"Cache-Control": "no-store"})
+                elif job is None or job.state == DONE:
+                    self._redirect("/")
+                else:
+                    self._page(session, window.progress(job, session.form_token, self._lang()))
+
+        def _account_form(self, path: str) -> None:
+            """The windows' forms. Each carries the session's form token: the cookie alone would
+            also come with a form that another app on the same host sends."""
+            form = self._form()
+            found = self._admin()
+            if found is None:
+                return
+            sid, session = found
+            if not hmac.compare_digest(form.get("token", "").encode(), session.form_token.encode()):
+                raise Refused(HTTPStatus.FORBIDDEN, "this form is from another session; load the page again")
+            following = "/accounts/job"
+            if path == "/accounts/close":
+                board.close(sid, form.get("job", ""))
+                following = "/"
+            elif path == "/accounts/code":
+                board.paste(sid, form.get("job", ""), form.get("code", "").strip())
+            else:
+                if path == "/accounts/new":
+                    kind, service, account = SIGN_IN, form.get("service", ""), ""
+                    if service not in SERVICES:
+                        raise Refused(HTTPStatus.BAD_REQUEST, "unknown service")
+                else:
+                    reading = self._account(form)
+                    if reading is None:  # signed out in another window meanwhile
+                        self._redirect("/", status=HTTPStatus.SEE_OTHER)
+                        return
+                    kind, (service, account) = SIGN_OUT, reading.key
+                if board.start(sid, session.user, kind, service, account) is None:
+                    raise Refused(HTTPStatus.SERVICE_UNAVAILABLE, "too many sign-ins are open; try again later")
+                log.info("%s started a %s of %s", session.user, kind, f"{service}/{account}" if account else service)
+            self._redirect(following, status=HTTPStatus.SEE_OTHER)
+
+        def _jobs(self) -> None:
+            """The watcher's request: takes what it says about its jobs, answers with the open ones."""
+            try:
+                data = json.loads(self._body())
+                updates = data.get("updates") if isinstance(data, dict) else None
+                if not isinstance(updates, list):
+                    raise ValueError("updates is not a list")
+                updates = [Update.from_json(u) for u in updates]
+            except ValueError as e:
+                raise Refused(HTTPStatus.BAD_REQUEST, f"bad updates: {e}") from None
+            for update in updates:
+                if update.signed_out_at is not None:
+                    try:
+                        store.remove((update.service, update.account), update.signed_out_at)
+                    except OSError as e:
+                        log.error("could not take %s/%s off the page: %s", update.service, update.account, e)
+                        update = Update(update.id, FAILED, reason="files")
+                job = board.update(update)
+                if job is None:
+                    continue
+                name = f"{job.service}/{job.account}" if job.account else job.service
+                if job.state == DONE:
+                    log.info("the %s of %s that %s started is done", job.kind, name, job.user)
+                else:
+                    log.warning("the %s of %s that %s started failed: %s", job.kind, name, job.user, job.reason)
+            orders = board.orders(lambda service: {r.account: r.email for r in store.all() if r.service == service and r.email})
+            self._send(HTTPStatus.OK, json.dumps({"jobs": [o.to_json() for o in orders]}).encode(), "application/json",
+                       {"Cache-Control": "no-store"})
+
+        def _form(self) -> dict[str, str]:
+            try:
+                return _fields(self._body().decode("ascii"))
+            except UnicodeDecodeError:
+                raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
+
         def _set_lang(self) -> None:
             """The globe menu's form: keep the language in a cookie and show the page again.
             It works signed out too; the cookie holds nothing but a language."""
-            try:
-                form = urllib.parse.parse_qs(self._body().decode("ascii"), max_num_fields=4)
-            except (UnicodeDecodeError, ValueError):
-                raise Refused(HTTPStatus.BAD_REQUEST, "bad form") from None
-            code = (form.get("lang") or [""])[0]
+            code = self._form().get("lang", "")
             if i18n.pick(code) != code:
                 raise Refused(HTTPStatus.BAD_REQUEST, "unknown language")
             self._send(HTTPStatus.SEE_OTHER, b"", extra=[
@@ -271,10 +406,14 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             raise Refused(HTTPStatus.BAD_REQUEST, "chunked body does not end")
 
         def _post(self) -> None:
-            if self._path() == "/lang":
+            path = self._path()
+            if path == "/lang":
                 self._set_lang()
                 return
-            if self._path() != "/api/readings":
+            if path in ACCOUNT_FORMS and signin is not None:
+                self._account_form(path)
+                return
+            if path != "/api/readings" and (path != "/api/jobs" or signin is None):
                 self._send(HTTPStatus.NOT_FOUND, b"not found\n")
                 return
             if not config.token:
@@ -282,6 +421,9 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 return
             if not self._authorized():
                 self._send(HTTPStatus.UNAUTHORIZED, b"bad token\n", extra={"WWW-Authenticate": "Bearer"})
+                return
+            if path == "/api/jobs":
+                self._jobs()
                 return
             try:
                 reading = Reading.from_json(json.loads(self._body()))
@@ -294,7 +436,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 self._send(HTTPStatus.INTERNAL_SERVER_ERROR, b"could not save the reading\n")
                 return
             log.info("reading for %s/%s, %d windows%s", reading.service, reading.account, len(reading.windows),
-                     "" if kept else ", older than the one kept, dropped")
+                     "" if kept else ", older than what is kept, dropped")
             self._send(HTTPStatus.NO_CONTENT)
 
         def log_message(self, format: str, *args) -> None:

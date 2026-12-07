@@ -16,6 +16,8 @@
   --warn-bg: rgba(214, 140, 20, 0.12);
   --attention-bg: rgba(214, 140, 20, 0.06);
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  --logo-edge: transparent;
+  --scrim: rgba(22, 24, 27, 0.45);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -35,6 +37,8 @@
     --warn-bg: rgba(240, 166, 58, 0.16);
     --attention-bg: rgba(240, 166, 58, 0.07);
     --shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    --logo-edge: #6f757c;
+    --scrim: rgba(0, 0, 0, 0.65);
     color-scheme: dark;
   }
 }
@@ -54,6 +58,8 @@
   --warn-bg: rgba(240, 166, 58, 0.16);
   --attention-bg: rgba(240, 166, 58, 0.07);
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  --logo-edge: #6f757c;
+  --scrim: rgba(0, 0, 0, 0.65);
   color-scheme: dark;
 }
 
@@ -72,15 +78,22 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
   max-width: 1200px; margin: 0 auto; padding: 20px 20px 8px;
 }
 .brand { flex: none; display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: 0.02em; }
-.logo { display: block; width: 28px; height: 28px; }
+/* The logo's tile is about as dark as the dark page, so it gets an edge there. */
+.logo { display: block; width: 34px; height: 34px; border-radius: 23%; box-shadow: 0 0 0 1px var(--logo-edge); }
 .account { display: flex; align-items: center; gap: 14px; min-width: 0; margin-left: auto; color: var(--ink-2); font-size: 12.5px; }
-/* Sign out is a button at the right end of the line. */
-.signout {
-  flex: none; display: inline-block; padding: 5px 12px; border-radius: 999px; white-space: nowrap;
-  background: var(--panel); color: var(--ink); border: 1px solid var(--line); font-weight: 600; text-decoration: none;
+/* Links and submits that look the same: add account and sign out at the right end of the line,
+   sign out account in each row, and the windows' buttons. */
+.button {
+  flex: none; display: inline-block; padding: 5px 12px; border-radius: 999px; white-space: nowrap; cursor: pointer;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+  font: inherit; font-size: 12.5px; font-weight: 600; text-decoration: none;
 }
-.signout:hover { border-color: var(--line-strong); }
-.signout:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.button:hover { border-color: var(--line-strong); }
+.button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.button-small { padding: 2px 10px; font-size: 12px; color: var(--ink-2); }
+.button-main { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.button-danger { color: var(--danger); border-color: var(--danger); }
+.button-danger:hover { border-color: var(--danger); background: var(--danger-bg); }
 .me { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); font-weight: 600; }
 /* A long name wraps. A run that cannot break, such as emoji joined into one character, is cut
    with an ellipsis instead of widening the page; the title has the whole name. */
@@ -181,6 +194,45 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .colophon a { display: inline-flex; color: inherit; }
 .colophon a:hover { color: var(--ink-2); }
 .colophon svg { width: 14px; height: 14px; fill: currentColor; transform: translateY(-1.5px); }
+
+/* A window over the page (window.py). The page under it is inert. */
+.scrim {
+  position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px;
+  overflow-y: auto; background: var(--scrim);
+}
+.window {
+  width: min(440px, 100%); padding: 20px; border-radius: 12px;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.window h2 { margin: 0 0 14px; font-size: 16px; }
+.window p { margin: 0 0 10px; }
+.window form { margin: 0; }
+.window-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.window-name { font-weight: 700; overflow-wrap: anywhere; }
+.window .window-error { padding: 8px 12px; border-radius: 8px; color: var(--danger); background: var(--danger-bg); }
+.window .hint { margin: 14px 0 0; color: var(--ink-2); font-size: 12.5px; }
+.choices { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; border: 0; }
+.choices legend { padding: 0; margin-bottom: 6px; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+.choice {
+  flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 8px; font-weight: 600;
+}
+.choice:has(input:checked) { border-color: var(--line-strong); background: var(--panel-2); }
+.choice input { margin: 0; accent-color: var(--ink); }
+.steps { margin: 0; padding-left: 20px; }
+.steps li + li { margin-top: 16px; }
+.steps label { display: block; margin-bottom: 8px; }
+.paste { display: flex; align-items: center; gap: 8px; }
+.paste input {
+  flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px;
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+}
+.paste input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.window .user-code { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: 0.06em; user-select: all; }
+.busy { display: flex; align-items: center; gap: 10px; color: var(--ink-2); }
+.spinner { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: turn 0.9s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 .mode-toggle {
   position: fixed; right: 20px; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); z-index: 10;

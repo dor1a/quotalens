@@ -515,16 +515,48 @@ class ServerSignInTest(unittest.TestCase):
                               headers={"Authorization": "Bearer secret-token", "Content-Type": "application/json"})[0]
         self.assertEqual(status, 204)
 
-    def test_a_callback_from_another_browser_or_with_an_error(self):
-        status, location, cookies, _ = self.request("/login")
-        state, _ = self.cookie(cookies, "quotalens_login")
-        status, _, cookies, body = self.request(f"/oidc/callback?state={state}&code=c-1")
-        self.assertEqual(status, 403)
-        self.assertIn("another browser", body)
+    def test_a_callback_with_an_error(self):
         with self.assertLogs("quotalens.server.app", "WARNING"):
-            status, _, _, body = self.request("/oidc/callback?error=access_denied&state=x")
-        self.assertEqual(status, 403)
+            status, _, cookies, body = self.request("/oidc/callback?error=access_denied&state=x")
+        self.assertEqual((status, body), (403, "the sign-in provider ended the sign-in\n"))
+        self.assertIn("Max-Age=0", self.cookie(cookies, "quotalens_login")[1])
         self.assertEqual(self.request("/oidc/callback?" + "&".join(f"a{i}=1" for i in range(30)))[0], 400)
+
+    def restarted(self, query, cookie=""):
+        """The state of the sign-in the page starts in place of an expired one."""
+        with self.assertLogs("quotalens.server.oidc", "INFO"):
+            status, location, cookies, _ = self.request("/oidc/callback?" + query, cookie=cookie)
+        self.assertEqual(status, 302)
+        self.assertTrue(location.startswith(ISSUER + "/auth?"), location)
+        sent = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+        state, _ = self.cookie(cookies, "quotalens_login")
+        self.assertEqual(sent["state"], [state])
+        self.fake.claims = claims(nonce=sent["nonce"][0])
+        return state
+
+    def test_an_expired_sign_in_starts_again_by_itself(self):
+        first, _ = self.cookie(self.request("/login")[2], "quotalens_login")
+        second, _ = self.cookie(self.request("/login")[2], "quotalens_login")
+        for name, query, cookie in (
+                ("another tab started one since", f"state={first}&code=c-1", f"quotalens_login={second}"),
+                ("the cookie is gone", f"state={first}&code=c-1", ""),
+                ("the server restarted", "state=unknown&code=c-1", "quotalens_login=unknown"),
+                ("Keycloak says so", f"error=temporarily_unavailable&error_description=authentication_expired"
+                                     f"&state={first}", f"quotalens_login={first}")):
+            with self.subTest(name):
+                state = self.restarted(query, cookie)
+                status, location, cookies, _ = self.request(f"/oidc/callback?state={state}&code=c-2",
+                                                            cookie=f"quotalens_login={state}")
+                self.assertEqual((status, location), (302, "/"))
+                self.assertTrue(self.cookie(cookies, "quotalens_session")[0])
+
+    def test_a_browser_without_cookies_is_told_the_second_time(self):
+        # The provider answers at once when it knows the person, so this would go round for ever.
+        state, _ = self.cookie(self.request("/login")[2], "quotalens_login")
+        state = self.restarted(f"state={state}&code=c-1")
+        status, location, _, body = self.request(f"/oidc/callback?state={state}&code=c-2")
+        self.assertEqual((status, location), (403, ""))
+        self.assertIn("another browser", body)
 
     def test_sign_out(self):
         sid = self.sign_in()
