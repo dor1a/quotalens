@@ -76,7 +76,7 @@ body {
   font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
-main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 96px; }
+main { max-width: 1440px; margin: 0 auto; padding: 16px 20px; }
 
 /* The name on the left and the account on the right, both on the middle of the line. On a
    narrow screen the account moves to a line of its own, still on the right. */
@@ -200,8 +200,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 96px; }
 
 .list { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .list-head, .row { display: grid; grid-template-columns: minmax(150px, 200px) 1fr minmax(150px, 220px); gap: 16px; align-items: center; padding: 12px 16px; }
-.list-head { color: var(--ink-3); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--line); background: var(--panel-2); }
-.list-head :last-child { text-align: right; }
+.list-head { color: var(--ink-3); font-size: 12px; font-weight: 600; text-align: center; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .rows { list-style: none; margin: 0; padding: 0; }
 .row + .row { border-top: 1px solid var(--line); }
 .row.attention { background: var(--attention-bg); box-shadow: inset 3px 0 0 var(--warn); }
@@ -229,9 +228,9 @@ a.tag:focus-visible, .tag-add:focus-visible { outline: 2px solid var(--ink); out
 /* Thirds, so that the windows of all accounts line up; fewer in a line where a third is too narrow. */
 .wins { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(170px, (100% - 48px) / 3), 1fr)); gap: 10px 24px; }
 .win { min-width: 0; }
-.meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.meta { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .meta .read { color: var(--ink-3); }
-.pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .pill {
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
   border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2);
@@ -285,11 +284,13 @@ a.tag:focus-visible, .tag-add:focus-visible { outline: 2px solid var(--ink); out
 .empty-state h2 { margin: 0 0 6px; font-size: 18px; }
 .empty-state p { margin: 0; color: var(--ink-2); }
 
-/* The foot in the middle, as noroshi's: the version, then the time zone on the line below. */
+/* The foot in the middle, as noroshi's: the version, then the time zone on the line below. The room
+   under it keeps the last account clear of the two round buttons, which a wide page has beside it. */
 .foot {
   display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
-  max-width: 1440px; margin: 0 auto; padding: 0 20px 24px; color: var(--ink-3); font-size: 12px;
+  max-width: 1440px; margin: 0 auto; padding: 0 20px calc(80px + env(safe-area-inset-bottom, 0px)); color: var(--ink-3); font-size: 12px;
 }
+@media (min-width: 1560px) { .foot { padding-bottom: 24px; } }
 .foot .mono { font-size: inherit; }
 .colophon { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .colophon a { display: inline-flex; color: inherit; }
