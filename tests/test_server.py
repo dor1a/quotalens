@@ -225,6 +225,39 @@ class PageTest(unittest.TestCase):
         self.assertIn("last read failed", html)
         self.assertIn("quotalens dev&lt;", html)
 
+    def test_an_address_in_a_stored_error_is_cut_from_the_tooltip(self):
+        # a file written before the watcher masked its errors
+        r = Reading("codex", "home", NOW, (), error="codex app-server refused: dev@example.com")
+        html = page.render([r], NOW, None, "dev")
+        self.assertIn('title="codex app-server refused: [email]"', html)
+        self.assertNotIn("dev@example.com", html)
+
+    def test_an_account_shows_its_email_before_the_at(self):
+        rows = [Reading("claude", "main", NOW, email="jhkim@example.com"),
+                Reading("claude", "sub", NOW),
+                Reading("codex", "main", NOW, email="jhkim@example.org")]
+        html = page.render(rows, NOW, None, "dev")
+        self.assertIn('<div class="who" title="jhkim@example.com"><span class="name">jhkim</span>'
+                      '<span class="handle mono">main</span></div>', html)
+        self.assertIn('<div class="who"><span class="name">sub</span></div>', html)
+        # The account's own name shows under the email's even when the two are the same.
+        same = page.render([Reading("claude", "work", NOW, email="work@example.com")], NOW, None, "dev")
+        self.assertIn('<span class="name">work</span><span class="handle mono">work</span>', same)
+        # One name in two services is no clash: each service has its own section.
+        self.assertIn('<div class="who" title="jhkim@example.org"><span class="name">jhkim</span>', html)
+
+    def test_two_accounts_of_one_service_with_one_name_before_the_at_show_whole_emails(self):
+        rows = [Reading("claude", "main", NOW, email="jhkim@example.com"),
+                Reading("claude", "sub", NOW, email="jhkim@example.org"),
+                Reading("claude", "jhkim", NOW, email="jhkim@example.net"),
+                Reading("claude", "other", NOW, email='a"<b>@example.com')]
+        names = page.shown_names(rows)
+        self.assertEqual([names[r.key] for r in rows],
+                         ["jhkim@example.com", "jhkim@example.org", "jhkim@example.net", 'a"<b>'])
+        html = page.render(rows, NOW, None, "dev")
+        self.assertIn('title="a&quot;&lt;b&gt;@example.com"><span class="name">a&quot;&lt;b&gt;</span>', html)
+        self.assertNotIn("<b>", html)
+
     def test_percent_is_rounded_down(self):
         r = Reading("codex", "home", NOW, (Window("primary", 99.6),))
         html = page.render([r], NOW, None, "dev")

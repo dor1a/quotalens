@@ -2,8 +2,8 @@
 
 The watcher starts `codex app-server` with the account's own CODEX_HOME and talks to it over
 stdio: JSON-RPC 2.0 messages without the "jsonrpc" field, one per line. It sends initialize and
-initialized, checks the sign-in with account/read, asks account/rateLimits/read, and turns the
-answer into a Reading. No token leaves the tool and no service endpoint is called directly.
+initialized, checks the sign-in with account/read (which also says the address it is signed in
+with), asks account/rateLimits/read, and turns the answer into a Reading. No token leaves the tool and no service endpoint is called directly.
 
 One account gets TIMEOUT seconds in all, the cleanup included: every read and write waits no
 longer than what is left, and the server runs in a process group of its own that is killed as
@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..reading import (EARLIEST, LATEST, MAX_RESET_PASSES, MAX_USED_PERCENT, MAX_WINDOWS, Reading,
-                       Window)
+                       Window, is_email, without_emails)
 
 log = logging.getLogger(__name__)
 TIMEOUT = 60  # seconds for one account: starting the server, the sign-in check, the limits, the cleanup
@@ -43,12 +43,16 @@ SLUG = re.compile(r"[^a-z0-9]+")
 
 
 class CodexError(Exception):
-    """A read that failed. The message goes on the page, so it names what to do, not tokens."""
+    """A read that failed. The message goes on the page, so it names what to do, not tokens.
+    `email` is the address account/read gave before the read failed, empty when it gave none."""
+
+    email = ""
 
 
 def text(value: object, limit: int = 200) -> str:
-    """Server text fit for the page: valid UTF-8 (a JSON string can hold a lone surrogate) and short."""
-    return str(value).encode("utf-8", "replace").decode("utf-8")[:limit]
+    """Server text fit for the page: valid UTF-8 (a JSON string can hold a lone surrogate), short,
+    and with any address cut out."""
+    return without_emails(str(value).encode("utf-8", "replace").decode("utf-8"))[:limit]
 
 
 def login_hint(name: str) -> str:
@@ -92,12 +96,15 @@ class AppServer:
         while line := self.proc.stdout.readline(MAX_LINE + 1):
             self._lines.put(line)
         self._lines.put(None)
+        # Closed here as well: a pipe close() left to this thread is closed once its holder ends.
+        self.proc.stdout.close()
 
     def _read_stderr(self) -> None:
         assert self.proc.stderr is not None
         for raw in self.proc.stderr:
             self._stderr.append(raw.decode("utf-8", "replace").strip())
             del self._stderr[:-STDERR_LINES]
+        self.proc.stderr.close()
 
     def _write(self, message: dict[str, Any]) -> None:
         """One message, written in pieces as the pipe takes them, never past the deadline: a
@@ -144,7 +151,9 @@ class AppServer:
             try:
                 message = json.loads(line)
             except ValueError:
-                log.debug("codex app-server wrote a line that is not JSON: %r", line[:200])
+                if log.isEnabledFor(logging.DEBUG):  # masking a long line costs, so only when it is shown
+                    log.debug("codex app-server wrote a line that is not JSON: %r",
+                              text(line.decode("utf-8", "replace")))
                 continue
             if not isinstance(message, dict):
                 continue
@@ -189,11 +198,15 @@ class AppServer:
             log.warning("codex app-server (pid %d) did not end after SIGKILL", self.proc.pid)
         # Close a pipe only once its reader is done: closing a buffered pipe waits for the reader's
         # lock, and a reader still blocked means some process outside the group holds the pipe.
-        for thread, pipe in zip(self._threads, (self.proc.stdout, self.proc.stderr)):
-            thread.join(timeout=left())
-            if thread.is_alive():
-                log.warning("a process outside codex app-server's group still holds its %s", thread.name)
-                continue
+        # A pipe whose reader never started has nothing to wait for.
+        readers = {thread.name: thread for thread in self._threads}
+        for name, pipe in (("codex-stdout", self.proc.stdout), ("codex-stderr", self.proc.stderr)):
+            thread = readers.get(name)
+            if thread is not None:
+                thread.join(timeout=left())
+                if thread.is_alive():
+                    log.warning("a process outside codex app-server's group still holds its %s", thread.name)
+                    continue
             try:
                 if pipe is not None:
                     pipe.close()
@@ -220,12 +233,20 @@ def read(name: str, home: Path, command: list[str], version: str, now: dt.dateti
         signed_in = account.get("account") if isinstance(account, dict) else None
         if not isinstance(signed_in, dict) or signed_in.get("type") != "chatgpt":
             raise CodexError(login_hint(name))
-        limits = server.request("account/rateLimits/read")
+        # The page shows the address; a missing or odd one leaves only the account's name.
+        email = signed_in.get("email") if is_email(signed_in.get("email")) else ""
+        try:
+            limits = server.request("account/rateLimits/read")
+        except CodexError as e:
+            e.email = email  # a failed read still says which address the account is on now
+            raise
     try:
-        return to_reading(name, limits, now)
+        return to_reading(name, limits, now, email)
     except (TypeError, ValueError, AttributeError) as e:
-        log.warning("codex limits for %s in a shape quotalens does not read: %s", name, e)
-        raise CodexError("codex app-server sent the limits in a shape quotalens does not read") from None
+        log.warning("codex limits for %s in a shape quotalens does not read: %s", name, text(e))
+        error = CodexError("codex app-server sent the limits in a shape quotalens does not read")
+        error.email = email
+        raise error from None
 
 
 def _number(value: Any) -> bool:
@@ -293,7 +314,7 @@ def _passes(summary: Any) -> tuple[int | None, dt.datetime | None]:
     return min(max(count, 0), MAX_RESET_PASSES), min(known) if known else None
 
 
-def to_reading(name: str, result: Any, now: dt.datetime) -> Reading:
+def to_reading(name: str, result: Any, now: dt.datetime, email: str = "") -> Reading:
     """A Reading from account/rateLimits/read: the main limit's windows as primary and secondary,
     any other limit's with its id in front, and the reset passes. rateLimits is required; an
     answer without it is not a reading of no limits."""
@@ -318,4 +339,4 @@ def to_reading(name: str, result: Any, now: dt.datetime) -> Reading:
             taken.add(named.name)
     passes, expire = _passes(result.get("rateLimitResetCredits"))
     return Reading("codex", name, now, tuple(windows[:MAX_WINDOWS]), reset_passes=passes,
-                   reset_passes_expire_at=expire)
+                   reset_passes_expire_at=expire, email=email)

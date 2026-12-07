@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from collections import Counter
 from html import escape
 from importlib import resources
 from string import Template
 from zoneinfo import ZoneInfo
 
-from ..reading import SERVICES, Reading, Window
+from ..reading import SERVICES, Reading, Window, without_emails
 from .i18n import LANGS, tr
 
 NEAR = 90  # a window this full counts as near its limit
@@ -133,10 +134,29 @@ def _passes(r: Reading, now: dt.datetime, lang: str) -> str:
     return f'<span class="pill pill-pass"{title}>{escape(text)}</span>'
 
 
-def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+def shown_names(rows: list[Reading]) -> dict[tuple[str, str], str]:
+    """The name each account shows: the part of its email before the @, the whole email when two
+    accounts of one service share that part, and the account's own name when there is no email."""
+    local = {r.key: r.email.partition("@")[0] for r in rows if r.email}
+    count = Counter((key[0], part) for key, part in local.items())
+    return {r.key: (r.email if count[(r.service, local[r.key])] > 1 else local[r.key]) if r.key in local else r.account
+            for r in rows}
+
+
+def _who(r: Reading, shown: str) -> str:
+    """The account cell: the shown name, then, when the email is known, the account's own name
+    under it, as the watcher's login command takes that one. The whole email shows on hover."""
+    title = f' title="{escape(r.email)}"' if r.email else ""
+    handle = f'<span class="handle mono">{escape(r.account)}</span>' if r.email else ""
+    return f'<div class="who"{title}><span class="name">{escape(shown)}</span>{handle}</div>'
+
+
+def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str) -> str:
     pills = []
     if r.error:
-        pills.append(f'<span class="pill pill-danger" title="{escape(r.error)}">{escape(tr(lang, "last read failed"))}</span>')
+        # an error stored by an older watcher may still hold an address the CLI wrote
+        pills.append(f'<span class="pill pill-danger" title="{escape(without_emails(r.error))}">'
+                     f'{escape(tr(lang, "last read failed"))}</span>')
     if r.login_expires_at is not None and r.login_expires_at - now <= SIGN_IN_WARNING:
         ends = (tr(lang, "sign-in ended") if r.login_expires_at <= now
                 else tr(lang, "sign-in ends in {span}", span=_span(r.login_expires_at - now, lang)))
@@ -156,7 +176,7 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
         read += " · " + tr(lang, "last tried {span} ago", span=_span(max(now - r.tried_at, dt.timedelta()), lang))
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
     return (f'<li class="row{attention}">'
-            f'<div class="who"><span class="name">{escape(r.account)}</span></div>'
+            f'{_who(r, shown)}'
             f'<div class="wins">{windows}</div>'
             f'<div class="meta"><div class="pills">{"".join(pills)}</div>'
             f'<span class="read mono">{escape(read)}</span></div></li>')
@@ -187,10 +207,11 @@ def _section(service: str, readings: list[Reading], now: dt.datetime, zone: Zone
     if not rows:
         return (f'<section class="service">{head}<div class="list"><div class="empty-row">'
                 f'{escape(tr(lang, "No {service} accounts yet.", service=name))}</div></div></section>')
+    shown = shown_names(rows)
     return (f'<section class="service">{head}<div class="list"><div class="list-head" aria-hidden="true">'
             f'<span>{escape(tr(lang, "Account"))}</span><span>{escape(tr(lang, "Limit windows"))}</span>'
             f'<span>{escape(tr(lang, "Status"))}</span></div>'
-            '<ul class="rows">' + "".join(_row(r, now, zone, lang) for r in rows) + "</ul></div></section>")
+            '<ul class="rows">' + "".join(_row(r, now, zone, lang, shown[r.key]) for r in rows) + "</ul></div></section>")
 
 
 def _language_toggle(lang: str) -> str:

@@ -23,6 +23,19 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(Reading.from_json(r.to_json()), r)
         self.assertEqual(r.to_json()["read_at"], "2026-11-26T13:00:00Z")
 
+    def test_email_round_trips_and_is_optional(self):
+        r = Reading.from_json(reading(email="dev@example.com"))
+        self.assertEqual(r.email, "dev@example.com")
+        self.assertEqual(Reading.from_json(r.to_json()), r)
+        self.assertEqual(Reading.from_json(reading()).email, "")  # an older watcher sends none
+
+    def test_an_email_that_is_not_an_address_is_refused(self):
+        for bad in ("no-at-sign", "two@at@example.com", "@example.com", "dev@", "a b@example.com",
+                    "dev@example.com\n", "dev\x00@example.com", "x" * 65 + "@example.com",
+                    "a@" + "b" * 253, None, 7):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Reading.from_json(reading(email=bad))
+
     def test_bad_readings_are_refused(self):
         bad = [reading(service="gemini"), reading(account="Work"), reading(account="a" * 41),
                reading(read_at="2026-11-26T13:00:00"), reading(read_at=None),

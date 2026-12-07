@@ -61,15 +61,19 @@ class Store:
         """Keep the reading unless the account was already read or tried later. Returns
         whether it was kept. A failed read that brings no numbers keeps the numbers and the time
         of the reading before, takes its error and remembers when it was tried, so the page shows
-        the last good numbers and a late good reading cannot clear a newer failure. Raises
-        OSError when the file cannot be written; nothing changes then."""
+        the last good numbers and a late good reading cannot clear a newer failure. A reading
+        that does not say the account's email keeps the one before. Raises OSError when the
+        file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(reading.key)
             if current is not None and reading.read_at < max(current.read_at, current.tried_at or current.read_at):
                 return False
             failed = reading.error and not reading.windows and reading.reset_passes is None
             if failed and current is not None:
-                reading = dataclasses.replace(current, error=reading.error, tried_at=reading.read_at)
+                reading = dataclasses.replace(current, error=reading.error, tried_at=reading.read_at,
+                                              email=reading.email or current.email)
+            elif not reading.email and current is not None and current.email:
+                reading = dataclasses.replace(reading, email=current.email)
             readings = {**self._readings, reading.key: reading}
             self._save(readings)
             self._readings = readings

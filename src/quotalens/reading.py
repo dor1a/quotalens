@@ -20,6 +20,23 @@ LATEST = dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc)
 # 2026-11-26T13:00:00Z, with up to six digits of a second and an offset of +HH:MM or -HH:MM.
 ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](\d{2}):(\d{2}))")
 ACCOUNT_RULE = "1 to 40 lowercase letters, digits and hyphens, starting with a letter or digit"
+MAX_EMAIL = 254  # RFC 5321's limit on a forward path, the angle brackets taken off
+EMAIL = re.compile(r"[^\s@]{1,64}@[^\s@]+")
+# Starts only where a run of such characters starts, so a long line without an @ is scanned once
+# rather than once from each of its characters.
+EMAILISH = re.compile(r"(?<![^\s@])[^\s@]+@[^\s@]+")
+
+
+def without_emails(text: str) -> str:
+    """Text from a CLI with anything shaped like an address cut out, for logs and the page."""
+    return EMAILISH.sub("[email]", text)
+
+
+def is_email(value: object) -> bool:
+    """One address the services show for a sign-in: printable, no spaces, one @ with text on
+    both sides. Not a full RFC 5322 check; the page only shows it."""
+    return (isinstance(value, str) and len(value) <= MAX_EMAIL and value.isprintable()
+            and EMAIL.fullmatch(value) is not None)
 
 
 def _utc(value: object, what: str, optional: bool = True) -> dt.datetime | None:
@@ -101,7 +118,8 @@ class Reading:
     windows of the last good one kept. `reset_passes` is how many limit resets the account
     can still use (Codex's rate limit reset credits), None when the service does not say;
     `reset_passes_expire_at` is when the first of them runs out. `tried_at` is when a read last
-    failed after this one, so the server can tell the latest attempt from the last good data."""
+    failed after this one, so the server can tell the latest attempt from the last good data.
+    `email` is the address the account is signed in with, empty when the service did not say."""
 
     service: str
     account: str
@@ -112,6 +130,7 @@ class Reading:
     reset_passes: int | None = None
     reset_passes_expire_at: dt.datetime | None = None
     tried_at: dt.datetime | None = None
+    email: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.service, str) or self.service not in SERVICES:
@@ -139,6 +158,8 @@ class Reading:
             self.error.encode("utf-8")
         except UnicodeEncodeError:
             raise ValueError("error is not valid text") from None
+        if self.email != "" and not is_email(self.email):
+            raise ValueError("email is not an address")
 
     @property
     def key(self) -> tuple[str, str]:
@@ -148,7 +169,8 @@ class Reading:
         return {"service": self.service, "account": self.account, "read_at": _text(self.read_at),
                 "windows": [w.to_json() for w in self.windows], "error": self.error,
                 "login_expires_at": _text(self.login_expires_at), "reset_passes": self.reset_passes,
-                "reset_passes_expire_at": _text(self.reset_passes_expire_at), "tried_at": _text(self.tried_at)}
+                "reset_passes_expire_at": _text(self.reset_passes_expire_at), "tried_at": _text(self.tried_at),
+                "email": self.email}
 
     @classmethod
     def from_json(cls, data: object) -> Reading:
@@ -165,6 +187,7 @@ class Reading:
             return cls(data["service"], data["account"], read_at,
                        tuple(Window.from_json(w) for w in windows), data.get("error", ""),
                        _time(data.get("login_expires_at")), data.get("reset_passes"),
-                       _time(data.get("reset_passes_expire_at")), _time(data.get("tried_at")))
+                       _time(data.get("reset_passes_expire_at")), _time(data.get("tried_at")),
+                       data.get("email", ""))
         except KeyError as e:
             raise ValueError(f"missing field: {e.args[0]}") from None

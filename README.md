@@ -9,13 +9,13 @@
 </div>
 
 > [!NOTE]
-> Work in progress. The server, the page, its sign-in and both readers are built; putting the readings on the page comes next. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
+> Work in progress. Both readers, the server and the page are built. A release candidate now runs for a week before the first release. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
 
 ## What it will do
 
 - Reads the usage limits of each signed-in account: the share of each window used (five-hour, weekly, per model) and when it resets.
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
-- Shows all accounts on one web page, with the last time each was read and a warning before a sign-in expires.
+- Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
 - Shows how many limit reset passes an account has left, when the service reports them.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.
 

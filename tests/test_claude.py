@@ -1,4 +1,5 @@
 import datetime as dt
+import gc
 import json
 import logging
 import os
@@ -9,14 +10,16 @@ import tempfile
 import textwrap
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
 from quotalens.reading import MAX_WINDOWS, Window
 from quotalens.server import page
-from quotalens.watcher import Account, Config, claude, read_account
+from quotalens.watcher import Account, Config, claude, codex, read_account
 
 NOW = dt.datetime(2026, 12, 1, 3, tzinfo=dt.timezone.utc)
+MAX_STDERR_LINE = claude.MAX_STDERR  # the longest stderr line the watcher keeps
 
 # Stands in for the Claude Code CLI in print mode: one stream-json user message in, the
 # messages a /usage run writes out, shaped like a real run of Claude Code 2.1.332.
@@ -24,6 +27,31 @@ FAKE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, subprocess, sys, time
     mode = os.environ.get("FAKE_MODE", "ok")
+    if sys.argv[1:3] == ["auth", "status"]:
+        # `claude auth status --json`, shaped like Claude Code 2.1.332's, logged apart from the reads.
+        auth = os.environ.get("FAKE_AUTH", "ok")
+        if os.environ.get("FAKE_AUTH_LOG"):
+            with open(os.environ["FAKE_AUTH_LOG"], "a") as f:
+                f.write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
+                                    "env": {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY")}}) + "\\n")
+        status = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "email": "dev@example.com",
+                  "orgId": "o", "orgName": "Org", "subscriptionType": "max"}
+        if auth == "out":  # 2.1.332 ends with 1 when signed out, the JSON still written
+            print(json.dumps({"loggedIn": False, "authMethod": "none", "apiProvider": "firstParty"}, indent=2))
+            sys.exit(1)
+        elif auth == "apikey":  # an API key in the environment: signed in, but no address
+            status = {"loggedIn": True, "authMethod": "api_key", "apiProvider": "firstParty"}
+        elif auth == "odd":
+            status["email"] = "not an address"
+        elif auth == "fail":
+            sys.exit(1)
+        elif auth == "garbled":
+            print("not json")
+            sys.exit(0)
+        elif auth == "hang":
+            time.sleep(60)
+        print(json.dumps(status, indent=2))
+        sys.exit(0)
     message = sys.stdin.readline()
     log = open(os.environ["FAKE_LOG"], "a")
     log.write(json.dumps({"argv": sys.argv[1:], "stdin": message, "cwd": os.getcwd(), "pid": os.getpid(),
@@ -32,6 +60,7 @@ FAKE = textwrap.dedent('''\
                                   "CLAUDE_CODE_USE_BEDROCK", "AWS_BEARER_TOKEN_BEDROCK",
                                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")}}) + "\\n")
     log.flush()
+    time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
 
     def out(m):
         sys.stdout.write(json.dumps(m) + "\\n")
@@ -261,6 +290,240 @@ class ClaudeReadTest(unittest.TestCase):
                     self.read("ok")
                 self.assertEqual(len(self.runs()), 1)
                 self.assertEqual(len(self.read("ok", name="home").windows), 3)
+
+    def auth_runs(self, path):
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_the_sign_in_report_gives_the_email(self):
+        auth_log = Path(self.dir.name) / "auth.jsonl"
+        r = self.read("ok", FAKE_AUTH_LOG=str(auth_log), ANTHROPIC_API_KEY="sk-x")
+        self.assertEqual(r.email, "dev@example.com")
+        run, = self.auth_runs(auth_log)
+        self.assertEqual((run["argv"], run["stdin"]), (["auth", "status", "--json"], ""))
+        self.assertEqual(Path(run["cwd"]).resolve(), self.home.resolve())
+        self.assertEqual(Path(run["env"]["CLAUDE_CONFIG_DIR"]).resolve(), self.home.resolve())
+        self.assertIsNone(run["env"]["ANTHROPIC_API_KEY"])
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_no_email_when_the_sign_in_report_does_not_give_one(self):
+        for auth in ("out", "apikey", "odd", "fail", "garbled"):
+            with self.subTest(auth=auth):
+                r = self.read("ok", FAKE_AUTH=auth)
+                self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+
+    def test_a_sign_in_report_that_hangs_stays_inside_the_read(self):
+        started = time.monotonic()
+        r = self.read("ok", timeout=6, FAKE_AUTH="hang")
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+        self.assertLess(time.monotonic() - started, 7)
+
+    def test_a_sign_in_report_that_cannot_start_keeps_the_read(self):
+        real = subprocess.Popen
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                raise OSError(11, "Resource temporarily unavailable")
+            return real(args, *a, **kw)
+
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            r = self.read("ok")
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+
+    def test_a_slow_start_of_the_sign_in_report_counts_against_the_read(self):
+        real = subprocess.Popen
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                time.sleep(3)
+            return real(args, *a, **kw)
+
+        started = time.monotonic()
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            r = self.read("ok", timeout=6, FAKE_AUTH="hang")
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+        self.assertLess(time.monotonic() - started, 6.5)
+
+    def test_a_start_that_outlasts_the_budget_is_given_up_and_the_late_cli_killed(self):
+        real = subprocess.Popen
+        late = []
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                time.sleep(3)
+                late.append(real(args, *a, **kw))
+                return late[-1]
+            return real(args, *a, **kw)
+
+        started = time.monotonic()
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            r = self.read("ok", timeout=4, FAKE_DELAY="1", FAKE_AUTH="hang")
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+        until = time.monotonic() + 10
+        while (not late or alive(late[0].pid)) and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertTrue(late)
+        self.assertFalse(alive(late[0].pid))
+
+    @unittest.skipUnless(os.path.isdir("/proc"), "finds the CLI through /proc")
+    def test_a_cli_that_runs_before_popen_hands_it_over_ends_with_the_read(self):
+        real = subprocess.Popen
+        early = []
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                early.append(real(args, *a, **kw))  # the CLI runs; Popen is slow to say so
+                time.sleep(5)
+                return early[-1]
+            return real(args, *a, **kw)
+
+        started = time.monotonic()
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            r = self.read("ok", timeout=6, FAKE_DELAY="1", FAKE_AUTH="hang")
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+        self.assertTrue(early)
+        self.assertFalse(alive(early[0].pid))
+
+    def test_no_email_when_the_sign_in_is_changed_and_changed_back_during_the_read(self):
+        real = subprocess.Popen
+        sign_in = self.home / ".credentials.json"
+        first = sign_in.read_text()
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                sign_in.write_text('{"other": 1}')  # another login, there while the report runs
+                proc = real(args, *a, **kw)
+                time.sleep(0.3)
+                sign_in.write_text(first)  # and the first one back before the end
+                return proc
+            return real(args, *a, **kw)
+
+        with mock.patch.object(claude.subprocess, "Popen", popen), \
+                self.assertLogs("quotalens.watcher.claude", "WARNING") as logs:
+            r = self.read("ok")
+        self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+        self.assertIn("the sign-in changed during the read", "\n".join(logs.output))
+
+    def test_a_sign_in_file_caught_in_the_middle_of_a_write_is_no_change(self):
+        real = subprocess.Popen
+        sign_in = self.home / ".credentials.json"
+        first = sign_in.read_text()
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                for half in ("", first[:1]):  # emptied, then partly written, as a write goes
+                    sign_in.write_text(half)
+                    time.sleep(0.2)
+                sign_in.write_text(first)
+            return real(args, *a, **kw)
+
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            self.assertEqual(self.read("ok").email, "dev@example.com")
+
+    def test_the_checks_of_the_sign_in_file_count_against_the_read(self):
+        real, calls = claude._sign_in, []
+
+        def slow(path):
+            calls.append(path)
+            if len(calls) == 1:
+                time.sleep(3)  # a slow disk under the first look
+            return real(path)
+
+        started = time.monotonic()
+        with mock.patch.object(claude, "_sign_in", slow), self.assertLogs("quotalens.watcher.claude", "WARNING"), \
+                self.assertRaisesRegex(claude.ClaudeError, "in time"):
+            self.read("ok", timeout=6, FAKE_DELAY="3.5")  # fits 6 seconds alone, not after the 3 spent
+        self.assertLess(time.monotonic() - started, 6.5)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "looks at the open pipes through /proc")
+    def test_no_pipe_stays_open_after_a_read(self):
+        real_pipe, made = os.pipe, set()
+
+        def pipe():
+            ends = real_pipe()
+            made.add(f"pipe:[{os.fstat(ends[0]).st_ino}]")
+            return ends
+
+        with mock.patch.object(os, "pipe", pipe), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            self.assertEqual(self.read("ok").email, "dev@example.com")
+            gc.collect()
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, ResourceWarning)], [])
+        held = set()
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                held.add(os.readlink(f"/proc/self/fd/{fd}"))
+            except OSError:
+                pass
+        self.assertTrue(made)
+        self.assertEqual(made & held, set())
+
+    def test_no_thread_to_spare_stops_the_cli(self):
+        real_start, real = claude._Capture.start, subprocess.Popen
+        calls, pids = [], []
+
+        def start(capture):
+            calls.append(capture)
+            if len(calls) in fail:
+                raise RuntimeError("can't start new thread")
+            real_start(capture)
+
+        def popen(args, *a, **kw):
+            pids.append(real(args, *a, **kw))
+            return pids[-1]
+
+        with mock.patch.object(claude._Capture, "start", start), mock.patch.object(claude.subprocess, "Popen", popen):
+            fail = {3}  # the sign-in report's first thread: the read keeps its limits
+            r = self.read("ok", FAKE_AUTH="hang")
+            self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+            calls.clear()
+            fail = {1}  # the /usage run's: the read fails, saying so
+            with self.assertRaises(claude.ClaudeError) as e:
+                self.read("ok")
+            self.assertEqual(str(e.exception), claude.NO_THREAD)
+        self.assertEqual(len(pids), 3)
+        self.assertFalse([p.pid for p in pids if alive(p.pid)])
+
+    def test_no_email_when_the_sign_in_changes_during_the_read(self):
+        real = subprocess.Popen
+        sign_in = self.home / ".credentials.json"
+
+        def popen(args, *a, **kw):
+            if args[1:3] == ["auth", "status"]:
+                sign_in.write_text(written)  # a login, or the same sign-in written again
+            return real(args, *a, **kw)
+
+        with mock.patch.object(claude.subprocess, "Popen", popen):
+            written = '{"other": 1}'
+            with self.assertLogs("quotalens.watcher.claude", "WARNING") as logs:
+                r = self.read("ok")
+            self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+            self.assertIn("the sign-in changed during the read", "\n".join(logs.output))
+            written = sign_in.read_text()
+            self.assertEqual(self.read("ok").email, "dev@example.com")
+
+    def test_a_little_time_left_still_asks_for_the_email_and_keeps_the_budget(self):
+        for auth, address in (("ok", "dev@example.com"), ("hang", "")):
+            with self.subTest(auth=auth):
+                started = time.monotonic()
+                r = self.read("ok", timeout=5, FAKE_DELAY="2.5", FAKE_AUTH=auth)
+                self.assertEqual((r.error, r.email, len(r.windows)), ("", address, 3))
+                self.assertLess(time.monotonic() - started, 5.3)
+
+    def test_addresses_are_cut_out_of_cli_text(self):
+        for text in (claude.text, codex.text):
+            with self.subTest(text=text.__module__):
+                self.assertEqual(text("Signed in as dev@example.com, ok"), "Signed in as [email] ok")
+        started = time.monotonic()
+        claude.text("x" * MAX_STDERR_LINE, limit=10)
+        self.assertLess(time.monotonic() - started, 1)  # a long line without an @ is not slow
+
+    def test_no_sign_in_report_after_a_failed_read(self):
+        auth_log = Path(self.dir.name) / "auth.jsonl"
+        with self.assertRaises(claude.ClaudeError):
+            self.read("crash", FAKE_AUTH_LOG=str(auth_log))
+        self.assertEqual(self.auth_runs(auth_log), [])
 
     def test_runs_without_a_result_stop_the_account_after_a_few_in_a_row(self):
         for mode in ("no_result", "crash"):

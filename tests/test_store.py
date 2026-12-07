@@ -31,6 +31,21 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
         self.assertEqual(json.loads(self.path.read_text())["format"], 1)
 
+    def test_the_email_stays_until_a_reading_says_another(self):
+        store = Store(self.path)
+        later = [NOW + dt.timedelta(minutes=n) for n in range(4)]
+        store.put(Reading("claude", "work", later[0], (Window("five_hour", 20),), email="dev@example.com"))
+        store.put(Reading("claude", "work", later[1], (Window("five_hour", 25),)))
+        self.assertEqual(store.all()[0].email, "dev@example.com")
+        store.put(Reading("claude", "work", later[2], error="not signed in"))
+        self.assertEqual((store.all()[0].email, store.all()[0].error), ("dev@example.com", "not signed in"))
+        store.put(Reading("claude", "work", later[3], (Window("five_hour", 5),), email="new@example.com"))
+        self.assertEqual(Store(self.path).all()[0].email, "new@example.com")
+        # A failed read that does say an email keeps the numbers before and takes the email.
+        store.put(Reading("claude", "work", later[3] + dt.timedelta(minutes=1), error="boom", email="other@example.com"))
+        kept = Store(self.path).all()[0]
+        self.assertEqual((kept.email, kept.error, kept.windows[0].used_percent), ("other@example.com", "boom", 5))
+
     def test_a_broken_file_is_moved_aside(self):
         self.path.parent.mkdir(parents=True)
         for broken in (b"{not json", b"\xff", b'{"format":1,"readings":null}', b'{"format":1}',

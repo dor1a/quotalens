@@ -114,7 +114,8 @@ def read_account(config: Config, account: Account, now: dt.datetime | None = Non
             reading = claude.read(account.name, home, [config.claude], when)
     except (codex.CodexError, claude.ClaudeError) as e:
         log.warning("could not read %s/%s: %s", account.service, account.name, e)
-        return Reading(account.service, account.name, when, error=codex.text(e, MAX_ERROR))
+        return Reading(account.service, account.name, when, error=codex.text(e, MAX_ERROR),
+                       email=getattr(e, "email", ""))
     except Exception:  # one account's failure must not stop the others
         log.exception("reading %s/%s failed", account.service, account.name)
         return Reading(account.service, account.name, when, error="quotalens failed reading this account; see the watcher log")

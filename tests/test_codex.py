@@ -87,7 +87,7 @@ FAKE = textwrap.dedent('''\
                 sys.stderr.write("boom: auth store locked\\n")
                 sys.exit(3)
             if mode == "noise":
-                sys.stdout.write("not json at all\\n")
+                sys.stdout.write("not json at all, signed in as dev@example.com\\n")
                 out({"method": "account/updated", "params": {"authMode": "chatgpt"}})
                 out({"id": 12345, "result": {}})
             if mode == "ask":
@@ -103,6 +103,10 @@ FAKE = textwrap.dedent('''\
                 out({"id": "x" * 131072, "method": "account/chatgptAuthTokens/refresh", "params": {}})
                 time.sleep(3)
             account = None if mode == "signed_out" else {"type": "chatgpt", "email": "a@example.com", "planType": "plus"}
+            if mode == "odd_email":
+                account["email"] = "two words@example.com"
+            elif mode == "no_email":
+                del account["email"]
             out({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
         elif method == "account/rateLimits/read":
             if mode == "hang":
@@ -146,6 +150,7 @@ class CodexReadTest(unittest.TestCase):
                          [("primary", 42, 300), ("secondary", 12.5, 10080), ("codex_other_primary", 3, 300)])
         self.assertEqual(r.windows[0].resets_at, dt.datetime.fromtimestamp(RESET, dt.timezone.utc))
         self.assertEqual((r.service, r.account, r.read_at, r.error), ("codex", "home", NOW, ""))
+        self.assertEqual(r.email, "a@example.com")
         self.assertEqual(r.reset_passes, 2)
         self.assertEqual(r.reset_passes_expire_at, dt.datetime.fromtimestamp(1764900000, dt.timezone.utc))
         start, init, initialized, account, limits = self.sent()
@@ -156,6 +161,25 @@ class CodexReadTest(unittest.TestCase):
         self.assertEqual((account["method"], account["params"]), ("account/read", {"refreshToken": False}))
         self.assertEqual(limits["method"], "account/rateLimits/read")
         self.assertNotIn("jsonrpc", init)
+
+    def test_an_odd_or_missing_email_still_reads_the_limits(self):
+        for mode in ("odd_email", "no_email"):
+            with self.subTest(mode=mode):
+                r = self.read(mode)
+                self.assertEqual((r.error, r.email, len(r.windows)), ("", "", 3))
+
+    def test_a_failed_read_still_carries_the_email(self):
+        for mode, email in (("refuse", "a@example.com"), ("norl", "a@example.com"), ("exit", "")):
+            with self.subTest(mode), self.assertRaises(codex.CodexError) as e:
+                with self.assertLogs("quotalens.watcher.codex", "WARNING") if mode == "norl" else contextlib.nullcontext():
+                    self.read(mode)
+            self.assertEqual(e.exception.email, email)
+        config = Config("http://server", "t", 1800, (), accounts_dir=str(self.home.parent.parent), codex=str(self.fake))
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "refuse", "FAKE_LOG": str(self.log)}), \
+                self.assertLogs("quotalens.watcher", "WARNING"):
+            r = read_account(config, Account("codex", "home"), NOW)
+        self.assertEqual((r.windows, r.email), ((), "a@example.com"))
+        self.assertIn("rate limit fetch failed", r.error)
 
     def test_a_signed_out_account_or_a_missing_directory(self):
         with self.assertRaises(codex.CodexError) as e:
@@ -192,7 +216,11 @@ class CodexReadTest(unittest.TestCase):
         self.assertIn("could not start", str(e.exception))
 
     def test_noise_and_requests_from_the_server(self):
-        self.assertEqual(len(self.read("noise").windows), 3)
+        with self.assertLogs("quotalens.watcher.codex", "DEBUG") as logs:
+            self.assertEqual(len(self.read("noise").windows), 3)
+        shown = "\n".join(logs.output)
+        self.assertIn("not JSON: 'not json at all, signed in as [email]", shown)
+        self.assertNotIn("dev@example.com", shown)
         self.assertEqual(len(self.read("ask").windows), 3)
         replies = [m for m in self.sent() if m.get("id") == 99]
         self.assertEqual(replies[0]["error"]["code"], -32601)
