@@ -32,7 +32,7 @@ It never copies a token out of a tool or calls the services' endpoints on its ow
 
 ## Signing accounts in
 
-List the accounts in `QUOTALENS_ACCOUNTS` (`claude:work,codex:home`), then sign each one in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine.
+Sign each account in once. The watcher keeps every account's sign-in in its own directory under `/accounts` (the `accounts` volume) and never copies one from another machine. With `QUOTALENS_ACCOUNTS` empty, it reads every account signed in there and looks again on each round, so a new sign-in shows on the next read. To read only some of them, list those instead (`claude:work,codex:home`).
 
 ```sh
 docker compose -f deploy/compose/compose.yaml run --rm watcher login codex home
@@ -41,7 +41,7 @@ docker compose -f deploy/compose/compose.yaml run --rm watcher login claude work
 
 Codex prints a link and a one-time code. Open the link on any device, sign in to the account to watch and enter the code; the command finishes on its own. For Codex, device code sign-in has to be turned on first in the ChatGPT security settings.
 
-Claude prints a link. Open it on any device and sign in to the account to watch; the browser then shows a code, which you paste back at the `Paste code here if prompted` prompt. A Claude sign-in ends on a set date and using it does not extend it; the page warns a few days before. Until an account is signed in, the page shows it with the command to run.
+Claude prints a link. Open it on any device and sign in to the account to watch; the browser then shows a code, which you paste back at the `Paste code here if prompted` prompt. A Claude sign-in ends on a set date and using it does not extend it; the page warns a few days before. An account listed in `QUOTALENS_ACCOUNTS` but not signed in yet shows on the page with the command to run.
 
 ## Signing in to the page
 

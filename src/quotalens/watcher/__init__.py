@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -24,6 +25,9 @@ DEFAULT_INTERVAL = 1800  # PLAN P2
 MIN_INTERVAL = 300
 MAX_INTERVAL = 24 * 60 * 60
 ACCOUNTS_DIR = "/accounts"  # one directory per account under <service>/<name>, each its own sign-in
+# The file each tool keeps its sign-in in, inside the account's directory: Claude Code's on Linux,
+# and Codex's with its default store (cli_auth_credentials_store = "file").
+SIGN_IN_FILES = {"claude": ".credentials.json", "codex": "auth.json"}
 
 
 @dataclass(frozen=True)
@@ -102,11 +106,38 @@ def account_home(accounts_dir: str, account: Account) -> Path:
     return Path(accounts_dir) / account.service / account.name
 
 
+def find_accounts(accounts_dir: str) -> tuple[Account, ...]:
+    """Every account signed in under accounts_dir: a <service>/<name> directory with a name the
+    watcher takes and the service's sign-in file in it, sorted so the order stays the same. A
+    sign-in that never finished leaves only the directory and is not taken. Links are skipped,
+    as login does not follow them either."""
+    found: list[Account] = []
+    for service in SERVICES:
+        base = Path(accounts_dir) / service
+        if base.is_symlink():
+            continue
+        try:
+            with os.scandir(base) as entries:
+                names = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False))
+        except OSError:  # no directory for this service yet
+            continue
+        for name in names:
+            sign_in = base / name / SIGN_IN_FILES[service]
+            if ACCOUNT_NAME.fullmatch(name) and sign_in.is_file() and not sign_in.is_symlink():
+                found.append(Account(service, name))
+    return tuple(found)
+
+
 def read_account(config: Config, account: Account, now: dt.datetime | None = None) -> Reading | None:
     """One account's limits, or a reading with the error when they cannot be read."""
     # Kept to the microsecond: the server orders a failure and a late success by this time.
     when = now or dt.datetime.now(dt.timezone.utc)
     home = account_home(config.accounts_dir, account)
+    # A link could point at another account's sign-in and show its limits under this name.
+    if home.is_symlink() or home.parent.is_symlink():
+        log.warning("not reading %s/%s: its directory is a link", account.service, account.name)
+        return Reading(account.service, account.name, when,
+                       error="the account's directory is a link, which quotalens does not follow; make it a plain directory")
     try:
         if account.service == "codex":
             reading = codex.read(account.name, home, [config.codex, "app-server"], __version__, when)
@@ -125,9 +156,10 @@ def read_account(config: Config, account: Account, now: dt.datetime | None = Non
 
 def run_once(config: Config, stop: threading.Event | None = None) -> int:
     """Read every account and send what was read, until `stop` is set. Returns how many
-    readings were sent."""
+    readings were sent. With no accounts set, every account signed in under the accounts
+    directory is read, looked up again each time so a new sign-in shows on the next round."""
     sent = 0
-    for account in config.accounts:
+    for account in config.accounts or find_accounts(config.accounts_dir):
         if stop is not None and stop.is_set():
             break
         reading = read_account(config, account)

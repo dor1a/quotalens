@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, SERVICES
-from . import ACCOUNTS_DIR, Account, Config, account_home, claude, run_once
+from . import ACCOUNTS_DIR, SIGN_IN_FILES, Account, Config, account_home, claude, run_once
 
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
@@ -39,8 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         log.error("%s", e)
         return 2
-    log.info("quotalens watcher %s: %d accounts every %d s, sending to %s", __version__, len(config.accounts),
-             config.interval, config.server)
+    which = (f"{len(config.accounts)} accounts" if config.accounts
+             else f"every account signed in under {config.accounts_dir}")
+    log.info("quotalens watcher %s: %s every %d s, sending to %s", __version__, which, config.interval, config.server)
     if args.once:
         run_once(config)
         return 0
@@ -74,7 +75,7 @@ def sign_in(service: str, name: str) -> int:
                                              Account(service, name))))
     # A link here could point at another account's directory; signing in there would replace
     # that account's login and change its permissions.
-    for path in (home, home.parent):
+    for path in (home, home.parent, home / SIGN_IN_FILES[service]):
         if path.is_symlink():
             print(f"{path} is a link, which quotalens does not follow; make it a plain directory", file=sys.stderr)
             return 1

@@ -491,6 +491,22 @@ class ServerSignInTest(unittest.TestCase):
         self.assertIn('href="/logout"', body)
         self.assertEqual(self.request("/", cookie="quotalens_session=forged")[0], 302)
 
+    def test_other_apps_cookies_on_the_same_host_do_not_hide_ours(self):
+        # A browser sends every cookie of the host, whatever the port, and other apps write
+        # values http.cookies cannot read: a space, JSON, an unfinished quote.
+        odd = 'weird=a b c; ui={"k":1,"v":[1,2]}; my cookie=1; q="open'
+        status, location, cookies, _ = self.request("/login")
+        state, _ = self.cookie(cookies, "quotalens_login")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+        self.fake.claims = claims(nonce=query["nonce"][0])
+        status, location, cookies, _ = self.request(f"/oidc/callback?state={state}&code=c-1",
+                                                    cookie=f"{odd}; quotalens_login={state}")
+        self.assertEqual((status, location), (302, "/"))
+        sid, _ = self.cookie(cookies, "quotalens_session")
+        status, _, _, body = self.request("/", cookie=f"{odd}; quotalens_session={sid}")
+        self.assertEqual(status, 200)
+        self.assertIn("alice", body)
+
     def test_health_static_and_readings_stay_open(self):
         self.assertEqual(self.request("/healthz")[0], 200)
         self.assertEqual(self.request("/static/style.css")[0], 200)

@@ -782,6 +782,17 @@ class LoginTest(unittest.TestCase):
             self.assertIn("is a link", linked.stderr)
             self.assertNotIn("ARGS", linked.stdout)
             self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o755)
+            # A plain directory whose sign-in file links to another account's is refused too.
+            plain = Path(root) / "claude" / "plain"
+            plain.mkdir()
+            (plain / ".credentials.json").symlink_to(other / ".credentials.json")
+            linked_file = subprocess.run([sys.executable, "-m", "quotalens.watcher", "login", "claude", "plain"],
+                                         capture_output=True, text=True, timeout=20, cwd=root,
+                                         env={**os.environ, "QUOTALENS_ACCOUNTS_DIR": ".",
+                                              "QUOTALENS_CLAUDE": str(fake), "PYTHONPATH": os.pathsep.join(sys.path)})
+            self.assertEqual(linked_file.returncode, 1)
+            self.assertIn("is a link", linked_file.stderr)
+            self.assertNotIn("ARGS", linked_file.stdout)
 
 
 if __name__ == "__main__":

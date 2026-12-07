@@ -65,27 +65,30 @@ body {
 .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
 main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 
+/* The name on the left and the account on the right, both on the middle of the line. On a
+   narrow screen the account moves to a line of its own, still on the right. */
 .top {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
   max-width: 1200px; margin: 0 auto; padding: 20px 20px 8px;
 }
-.brand { font-weight: 700; font-size: 18px; letter-spacing: 0.02em; }
-.zone { color: var(--ink-2); font-size: 12.5px; margin-left: auto; }
-.account { display: flex; align-items: baseline; gap: 10px; min-width: 0; color: var(--ink-2); font-size: 12.5px; }
-.account a { color: var(--ink); white-space: nowrap; }
-.me { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.brand { flex: none; display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: 0.02em; }
+.logo { display: block; width: 28px; height: 28px; }
+.account { display: flex; align-items: center; gap: 14px; min-width: 0; margin-left: auto; color: var(--ink-2); font-size: 12.5px; }
+/* Sign out is a button at the right end of the line. */
+.signout {
+  flex: none; display: inline-block; padding: 5px 12px; border-radius: 999px; white-space: nowrap;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); font-weight: 600; text-decoration: none;
+}
+.signout:hover { border-color: var(--line-strong); }
+.signout:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.me { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); font-weight: 600; }
 /* A long name wraps. A run that cannot break, such as emoji joined into one character, is cut
    with an ellipsis instead of widening the page; the title has the whole name. */
 .me .mono { min-width: 0; overflow-wrap: anywhere; overflow: clip; text-overflow: ellipsis; }
 .avatar {
-  display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%;
-  background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; line-height: 1;
-}
-/* A phone: the time zone moves under the name, so a long name cannot push Sign out off the screen. */
-@media (max-width: 480px) {
-  .top { flex-wrap: wrap; row-gap: 4px; }
-  .zone { order: 1; flex-basis: 100%; margin-left: 0; }
-  .account { margin-left: auto; }
+  display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
+  font-size: 12px; font-weight: 700; line-height: 1;
 }
 
 /* One section per service. */
@@ -168,7 +171,16 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .empty-state h2 { margin: 0 0 6px; font-size: 18px; }
 .empty-state p { margin: 0; color: var(--ink-2); }
 
-.foot { max-width: 1200px; margin: 0 auto; padding: 0 20px 24px; color: var(--ink-3); }
+/* The foot in the middle, as noroshi's: the version, then the time zone on the line below. */
+.foot {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
+  max-width: 1200px; margin: 0 auto; padding: 0 20px 24px; color: var(--ink-3); font-size: 12px;
+}
+.foot .mono { font-size: inherit; }
+.colophon { display: flex; justify-content: center; align-items: center; gap: 8px; }
+.colophon a { display: inline-flex; color: inherit; }
+.colophon a:hover { color: var(--ink-2); }
+.colophon svg { width: 14px; height: 14px; fill: currentColor; transform: translateY(-1.5px); }
 
 .mode-toggle {
   position: fixed; right: 20px; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); z-index: 10;

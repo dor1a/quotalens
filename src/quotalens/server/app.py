@@ -10,7 +10,6 @@ import logging
 import re
 import urllib.parse
 from http import HTTPStatus
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Callable
@@ -24,7 +23,8 @@ from .oidc import LOGIN_TTL, SignIn, SignInError
 
 log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
-STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8"}
+STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8",
+          "logo.svg": "image/svg+xml"}
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -148,11 +148,14 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 self._send(HTTPStatus.NOT_FOUND, b"not found\n")
 
         def _cookie(self, name: str) -> str:
-            try:
-                jar = SimpleCookie(self.headers.get("Cookie", ""))
-            except CookieError:
-                return ""
-            return jar[name].value if name in jar else ""
+            """One cookie's value, read by hand. A browser sends the cookies of every app on the
+            same host, whatever the port, and http.cookies drops them all when one of them has a
+            value it cannot read (a space, JSON, an unfinished quote)."""
+            for part in "; ".join(self.headers.get_all("Cookie") or []).split(";"):
+                key, sep, value = part.strip().partition("=")
+                if sep and key == name:
+                    return value.strip()
+            return ""
 
         def _set_cookie(self, name: str, value: str, max_age: int) -> tuple[str, str]:
             secure = "; Secure" if signin is not None and signin.secure else ""

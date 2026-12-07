@@ -4,8 +4,8 @@ for each limit window. English by default, Korean on request (i18n.py)."""
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import math
+import unicodedata
 from collections import Counter
 from html import escape
 from importlib import resources
@@ -19,11 +19,7 @@ NEAR = 90  # a window this full counts as near its limit
 WARN = 70
 SIGN_IN_WARNING = dt.timedelta(days=3)
 CLOCK_SLACK = dt.timedelta(minutes=1)  # a reading this far ahead of the server's clock is shown as such
-SERVICE_NAMES = {"claude": "Claude", "codex": "Codex"}
-# The animal by the signed-in name at the top of the page, one per person. Any change to this
-# list, adding to it included, gives most people another animal.
-AVATARS = ("🐶", "🐱", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐧", "🦉", "🐙")
-# A window's length names it, as Codex's /status does: a length within 5% of one of these.
+SERVICE_NAMES = {"claude": "Claude", "codex": "Codex"}# A window's length names it, as Codex's /status does: a length within 5% of one of these.
 LENGTHS = ((300, "5-hour"), (1440, "Daily"), (10080, "Weekly"), (43200, "Monthly"))
 # Names for windows whose length is not sent. A name with a model after a known prefix keeps
 # the model: seven_day_opus is "Weekly Opus".
@@ -226,11 +222,22 @@ def _language_toggle(lang: str) -> str:
             f'lang="{other}" class="lang-toggle" title="{name}" aria-label="{name}">{GLOBE}</button></form>')
 
 
-def _avatar(user: str) -> str:
-    """The animal for a signed-in name. It comes from a hash of the name, not Python's hash(),
-    which changes with each process, so a person keeps the same one across restarts."""
-    digest = hashlib.sha256(user.encode("utf-8", "surrogatepass")).digest()
-    return AVATARS[int.from_bytes(digest[:4], "big") % len(AVATARS)]
+def _initial(user: str) -> str:
+    """The first letter or digit of a signed-in name, upper case, for the round badge beside it.
+    Marks and emoji before it are passed over, accents written after it are kept, and a letter
+    whose upper case is two (ß to SS) keeps the first of them."""
+    for i, c in enumerate(user):
+        if not c.isalnum():
+            continue
+        marks = ""
+        for m in user[i + 1:]:
+            if not unicodedata.combining(m):
+                break
+            marks += m
+        upper = c.upper()
+        letter = upper if len(upper) == 1 else next((u for u in upper if u.isalnum()), c)
+        return unicodedata.normalize("NFC", letter + marks)
+    return "?"
 
 
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
@@ -242,9 +249,9 @@ def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, ver
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
-    account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{_avatar(user)}</span>'
+    account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{escape(_initial(user))}</span>'
                f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'
-               f'<a href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
+               f'<a class="signout" href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
     return _PAGE.substitute(
         body=body, lang=lang, version=escape(version), account=account, language=_language_toggle(lang),
         zone=escape(tr(lang, "All times in {zone}", zone=str(zone) if zone else "UTC")),

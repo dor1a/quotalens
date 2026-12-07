@@ -77,6 +77,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.get("/healthz")[2], "ok\n")
         self.assertIn("--bg", self.get("/static/style.css")[2])
         self.assertIn("quotalens-mode", self.get("/static/mode.js")[2])
+        # The logo by the name is the one the README shows; a change to one has to reach both.
+        status, headers, logo = self.get("/static/logo.svg")
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/svg+xml"))
+        self.assertEqual(logo, (Path(__file__).parents[1] / "docs" / "logo.svg").read_text())
+        self.assertIn('<div class="brand"><img class="logo" src="/static/logo.svg" alt=""', body)
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/static/../app.py")
         e.exception.close()
@@ -244,20 +249,31 @@ class PageTest(unittest.TestCase):
         # One name in two services is no clash: each service has its own section.
         self.assertIn('<div class="who" title="jhkim@example.org"><span class="name">jhkim</span>', html)
 
-    def test_the_signed_in_name_has_its_own_animal(self):
+    def test_the_signed_in_name_has_its_initial_in_a_circle(self):
         html = page.render([], NOW, None, "dev", user="jhkim")
-        self.assertIn('<span class="me"><span class="avatar" aria-hidden="true">🐶</span>'
-                      '<span class="mono" title="jhkim">jhkim</span></span>', html)
+        # The name and then the sign-out button, the last thing on the line.
+        self.assertIn('<span class="me"><span class="avatar" aria-hidden="true">J</span>'
+                      '<span class="mono" title="jhkim">jhkim</span></span>'
+                      '<a class="signout" href="/logout">Sign out</a></div>', html)
         # The title holds the whole name for when a long one is cut, escaped like the text.
         odd = page.render([], NOW, None, "dev", user='a"<b')
         self.assertIn('<span class="mono" title="a&quot;&lt;b">a&quot;&lt;b</span>', odd)
-        # Fixed values: the animal comes from the name alone, so it stays across restarts and
-        # releases. hash() would give another one in each process.
-        self.assertEqual([page._avatar(n) for n in ("alice", "bob", "carol", "dave")], ["🐮", "🦁", "🐯", "🦊"])
-        self.assertEqual(len(set(page.AVATARS)), len(page.AVATARS))
-        # A name the token decoded with a lone surrogate still gets one rather than an error.
-        self.assertIn(page._avatar("x" + chr(0xD800)), page.AVATARS)
+        # The first letter or digit: marks and emoji before it are passed over, an accent written
+        # after it is kept, and a letter with a two-letter upper case stays one letter.
+        for user, badge in (("<b", "B"), ("ärger", "Ä"), ("😀 Alice", "A"), ("ßara", "S"), ("7up", "7"),
+                            ("김지호", "김"), ("👨‍👩‍👧", "?"), ("élodie", "É")):
+            self.assertIn(f'<span class="avatar" aria-hidden="true">{badge}</span>',
+                          page.render([], NOW, None, "dev", user=user), user)
         self.assertNotIn('class="avatar"', page.render([], NOW, None, "dev"))
+
+    def test_the_time_zone_sits_at_the_foot(self):
+        html = page.render([], NOW, ZoneInfo("Asia/Seoul"), "dev", user="jhkim")
+        self.assertNotIn("All times", html.partition("</header>")[0])
+        # As noroshi's foot: the version with the GitHub mark, then the time zone below.
+        self.assertIn('<footer class="foot"><span class="colophon"><span class="mono">quotalens dev</span>'
+                      '<a href="https://github.com/dor1a/quotalens" rel="noopener" title="GitHub" aria-label="GitHub">',
+                      html)
+        self.assertIn('</a></span><span class="zone">All times in Asia/Seoul</span></footer>', html)
 
     def test_two_accounts_of_one_service_with_one_name_before_the_at_show_whole_emails(self):
         rows = [Reading("claude", "main", NOW, email="jhkim@example.com"),
