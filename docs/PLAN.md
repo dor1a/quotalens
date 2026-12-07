@@ -37,6 +37,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 | R8 | People sign in to the page with OpenID Connect against one provider (Keycloak at work), handled in the server on the standard library: authorization code with PKCE, the ID token's RS256 signature checked against the provider's keys, access by group. Sessions live in memory for 12 hours. The health check, static files and the watcher's endpoint stay outside the sign-in |
 | R9 | People in an admin group add accounts and sign them out on the page. The watcher asks the server for this work (P7), runs the official CLI's own login or logout without a terminal, and passes the link and Codex's one-time code to the page and Claude's pasted code back. A sign-in runs in a directory of its own and becomes the account only once it is done, named after its email |
 | R10 | A graph under the tiles shows each account's weekly window over 24 hours, 7, 30 or 90 days, 7 at first. The server keeps every window of every good reading for 90 days in a second file next to the readings, one JSON line each, only added to and written anew once a day. Signing an account out drops its history, and so does another email under the same name. The server draws the graph as SVG without a library |
+| R11 | An account can have a tag, a line of up to 40 characters under its name that everyone sees, such as the team that uses it. People in an admin group set it on the page. The server keeps it in the file of the latest readings, and it goes with the account at sign-out |
 
 ### Proposed
 

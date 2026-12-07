@@ -190,6 +190,10 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .row.attention { background: var(--attention-bg); box-shadow: inset 3px 0 0 var(--warn); }
 .who { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .name { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.tag { color: var(--ink-2); font-size: 12.5px; overflow-wrap: anywhere; text-decoration: none; }
+a.tag:hover { color: var(--ink); text-decoration: underline; }
+a.tag:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.tag-add { color: var(--ink-3); }
 .wins { display: flex; flex-wrap: wrap; gap: 10px 24px; }
 .win { min-width: 170px; flex: 0 1 200px; }
 .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
@@ -286,12 +290,12 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .steps { margin: 0; padding-left: 20px; }
 .steps li + li { margin-top: 16px; }
 .steps label { display: block; margin-bottom: 8px; }
-.paste { display: flex; align-items: center; gap: 8px; }
-.paste input {
+.paste, .field { display: flex; align-items: center; gap: 8px; }
+.paste input, .field input {
   flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px;
   background: var(--bg); color: var(--ink); border: 1px solid var(--line);
 }
-.paste input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.paste input:focus-visible, .field input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .window .user-code { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: 0.06em; user-select: all; }
 .busy { display: flex; align-items: center; gap: 10px; color: var(--ink-2); }
 .spinner { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: turn 0.9s linear infinite; }

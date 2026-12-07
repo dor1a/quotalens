@@ -18,7 +18,7 @@
 - Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
 - Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days. The history starts with the first reading and is kept for 90 days.
 - Shows how many limit reset passes an account has left, when the service reports them.
-- Adds accounts and signs them out from the page, for people in an admin group.
+- Adds accounts, tags them and signs them out from the page, for people in an admin group.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.
 
 ## How it reads the limits
@@ -38,13 +38,14 @@ Sign each account in once. The watcher keeps every account's sign-in in its own 
 
 ### From the page
 
-People in a group of `QUOTALENS_OIDC_ADMIN_GROUPS` see **Add account** at the top of the page and **Sign out account** on each line. This needs sign-in to the page and an empty `QUOTALENS_ACCOUNTS`.
+People in a group of `QUOTALENS_OIDC_ADMIN_GROUPS` see **Add account** at the top of the page, and **Add tag** and **Sign out account** on each line. This needs sign-in to the page. Adding and signing out also need an empty `QUOTALENS_ACCOUNTS`.
 
 | | What happens |
 | -- | -- |
 | Add a Codex account | The window shows a link and a one-time code. Open the link, sign in to the account to watch and enter the code. Device code sign-in has to be turned on first in the ChatGPT security settings |
 | Add a Claude account | The window shows a link. Open it, sign in to the account to watch, and paste the code the browser shows back into the window |
-| Sign an account out | The watcher runs the tool's own logout and deletes the account's directory, and the line and its history leave the page |
+| Tag an account | A few words under its name, such as the team that uses it, for everyone who sees the page. Click the tag to change it, and save it empty to take it off |
+| Sign an account out | The watcher runs the tool's own logout and deletes the account's directory, and the line, its tag and its history leave the page |
 
 The account is named after its email up to the @ (`my_work@…` is `my-work`), and signing the same email in again replaces its earlier sign-in. The watcher runs the official CLI for all of this and asks the server for work every 2 seconds, so the server never connects to the watcher. The server keeps a pasted Claude code in memory until the watcher has it, 30 seconds at most, and does not log it.
 

@@ -15,6 +15,13 @@ KO = {
     "Add an account": "계정 추가",
     "Add a {service} account": "{service} 계정 추가",
     "Sign out account": "계정 로그아웃",
+    "Tag": "태그",
+    "Add tag": "태그 추가",
+    "Change the tag": "태그 바꾸기",
+    "Development team": "개발팀",
+    "Everyone who opens the page sees it under the name. Leave it empty for no tag.":
+        "페이지를 보는 모두에게 이름 아래에 보여요. 비워 두면 태그가 없어져요.",
+    "Save": "저장",
     "Service": "서비스",
     "Start": "시작",
     "Start again": "다시 시작",
@@ -32,8 +39,8 @@ KO = {
         "코드가 다 복사되지 않았어요. 가운데 #까지 전부 복사해 주세요.",
     "This window closes by itself when the sign-in is done. Device code sign-in has to be turned on in the ChatGPT security settings first.":
         "로그인이 끝나면 이 창은 저절로 닫혀요. ChatGPT 보안 설정에서 기기 코드 로그인을 먼저 켜 둬야 해요.",
-    "This deletes the sign-in kept here and takes the account and its graph off the page. The account itself stays as it is.":
-        "여기 저장된 로그인을 지우고 이 페이지에서 계정과 그래프 기록을 빼요. 계정 자체는 그대로예요.",
+    "This deletes the sign-in kept here and takes the account, its tag and its graph off the page. The account itself stays as it is.":
+        "여기 저장된 로그인을 지우고 이 페이지에서 계정과 태그, 그래프 기록을 빼요. 계정 자체는 그대로예요.",
     "The sign-in could not start. The watcher log has the reason.": "로그인을 시작하지 못했어요. 이유는 watcher 로그에 있어요.",
     "The service did not accept the sign-in. Start again to get a new link.":
         "서비스가 로그인을 받아 주지 않았어요. 다시 시작하면 새 링크가 나와요.",

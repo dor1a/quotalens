@@ -14,8 +14,9 @@ from string import Template
 from zoneinfo import ZoneInfo
 
 from ..reading import SERVICES, Reading, Window, without_emails
+from ..store import Key
 from .i18n import LANGS, tr
-from .window import SERVICE_NAMES, sign_out_link
+from .window import SERVICE_NAMES, link
 
 NEAR = 90  # a window this full counts as near its limit
 WARN = 70
@@ -144,15 +145,21 @@ def shown_names(rows: list[Reading]) -> dict[tuple[str, str], str]:
             for r in rows}
 
 
-def _who(r: Reading, shown: str) -> str:
-    """The account cell: the shown name alone, with the whole email on hover. The account's own
+def _who(r: Reading, shown: str, tag: str, lang: str, admin: bool) -> str:
+    """The account cell: the shown name with the whole email on hover, and the tag under it, which
+    an admin clicks to change. The account's own
     name is not shown once the email is known; the login command on the page names it when it
     is needed."""
     title = f' title="{escape(r.email)}"' if r.email else ""
-    return f'<div class="who"{title}><span class="name">{escape(shown)}</span></div>'
+    under = f'<span class="tag">{escape(tag)}</span>' if tag else ""
+    if admin:
+        href = escape(link("tag", r.service, r.account))
+        under = (f'<a class="tag" href="{href}" title="{escape(tr(lang, "Change the tag"))}">{escape(tag)}</a>' if tag
+                 else f'<a class="tag tag-add" href="{href}">+ {escape(tr(lang, "Add tag"))}</a>')
+    return f'<div class="who"><span class="name"{title}>{escape(shown)}</span>{under}</div>'
 
 
-def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str, admin: bool) -> str:
+def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str, tag: str, admin: bool) -> str:
     pills = []
     if r.error:
         # an error stored by an older watcher may still hold an address the CLI wrote
@@ -175,11 +182,11 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
         read = tr(lang, "read {span} ago", span=_span(now - r.read_at, lang))
     if r.error and r.tried_at is not None and r.tried_at > r.read_at:
         read += " · " + tr(lang, "last tried {span} ago", span=_span(max(now - r.tried_at, dt.timedelta()), lang))
-    leave = (f'<a class="button button-small" href="{escape(sign_out_link(r.service, r.account))}">'
+    leave = (f'<a class="button button-small" href="{escape(link("sign-out", r.service, r.account))}">'
              f'{escape(tr(lang, "Sign out account"))}</a>') if admin else ""
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
     return (f'<li class="row{attention}">'
-            f'{_who(r, shown)}'
+            f'{_who(r, shown, tag, lang, admin)}'
             f'<div class="wins">{windows}</div>'
             f'<div class="meta"><div class="pills">{"".join(pills)}</div>'
             f'<span class="read mono">{escape(read)}</span>{leave}</div></li>')
@@ -202,7 +209,8 @@ def _summary(readings: list[Reading], now: dt.datetime, lang: str) -> str:
         f'<div class="tile-sub">{escape(sub)}</div></div>' for n, label, sub, cls in tiles) + "</div>"
 
 
-def _section(service: str, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str, admin: bool) -> str:
+def _section(service: str, readings: list[Reading], tags: dict[Key, str], now: dt.datetime, zone: ZoneInfo | None, lang: str,
+             admin: bool) -> str:
     name = SERVICE_NAMES[service]
     rows = [r for r in readings if r.service == service]
     head = (f'<h2 class="section-title" id="{service}">{escape(name)}'
@@ -214,7 +222,7 @@ def _section(service: str, readings: list[Reading], now: dt.datetime, zone: Zone
     return (f'<section class="service">{head}<div class="list"><div class="list-head" aria-hidden="true">'
             f'<span>{escape(tr(lang, "Account"))}</span><span>{escape(tr(lang, "Limit windows"))}</span>'
             f'<span>{escape(tr(lang, "Status"))}</span></div>'
-            '<ul class="rows">' + "".join(_row(r, now, zone, lang, shown[r.key], admin) for r in rows) + "</ul></div></section>")
+            '<ul class="rows">' + "".join(_row(r, now, zone, lang, shown[r.key], tags.get(r.key, ""), admin) for r in rows) + "</ul></div></section>")
 
 
 def _language_toggle(lang: str) -> str:
@@ -244,13 +252,14 @@ def _initial(user: str) -> str:
 
 
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
-           user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "") -> str:
+           user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "",
+           tags: dict[Key, str] | None = None) -> str:
     """The whole page for these readings at `now`, in `lang`, with the graph (graph.py) under the
-    tiles, the signed-in user when sign-in is on, the account buttons for an admin, and a window
-    (window.py) over it. The page loads itself again every minute, but not under a window, which
+    tiles, the accounts' tags, the signed-in user when sign-in is on, the account buttons for an
+    admin, and a window (window.py) over it. The page loads itself again every minute, but not under a window, which
     that would close."""
     if readings:
-        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, now, zone, lang, admin) for s in SERVICES)
+        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, tags or {}, now, zone, lang, admin) for s in SERVICES)
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')

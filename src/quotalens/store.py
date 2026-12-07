@@ -1,5 +1,5 @@
-"""The server's readings: the latest one per account, kept in one JSON file, and the history of
-the last 90 days in another next to it (history.py)."""
+"""The server's readings: the latest one per account and the account's tag, kept in one JSON file,
+and the history of the last 90 days in another next to it (history.py)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import threading
+import unicodedata
 from pathlib import Path
 
 from .files import replace_file, set_aside
@@ -17,6 +18,17 @@ from .reading import Reading
 
 log = logging.getLogger(__name__)
 FORMAT = 1
+MAX_TAG = 40
+JOINER = chr(0x200D)
+
+Key = tuple[str, str]
+
+
+def clean_tag(text: str) -> str:
+    """A tag as it is kept: one line of at most MAX_TAG characters that can be seen, and the
+    joiner that makes one emoji of several."""
+    words = " ".join(unicodedata.normalize("NFC", text).split())
+    return "".join(c for c in words if c.isprintable() or c == JOINER)[:MAX_TAG].strip(" " + JOINER)
 
 
 def _last(reading: Reading) -> dt.datetime:
@@ -31,29 +43,31 @@ class Store:
     def __init__(self, path: str | os.PathLike) -> None:
         self.path = Path(path)
         self._lock = threading.Lock()
-        self._readings: dict[tuple[str, str], Reading] = self._load()
-        self._removed: dict[tuple[str, str], dt.datetime] = {}  # when an account was signed out
+        self._readings, self._tags = self._load()
+        self._removed: dict[Key, dt.datetime] = {}  # when an account was signed out
         self.history = History(self.path.with_suffix(".history.jsonl"))
 
-    def _load(self) -> dict[tuple[str, str], Reading]:
+    def _load(self) -> tuple[dict[Key, Reading], dict[Key, str]]:
         try:
             data = json.loads(self.path.read_bytes().decode("utf-8"))
             if not isinstance(data, dict) or data.get("format") != FORMAT:
                 raise ValueError(f"not format {FORMAT}")
             if not isinstance(data.get("readings"), list):
                 raise ValueError("readings is not a list")
-            readings: dict[tuple[str, str], Reading] = {}
+            readings: dict[Key, Reading] = {}
             for reading in (Reading.from_json(r) for r in data["readings"]):
                 kept = readings.get(reading.key)
                 if kept is None or reading.read_at > kept.read_at:
                     readings[reading.key] = reading
-            return readings
+            saved = data.get("tags") if isinstance(data.get("tags"), dict) else {}  # none before 0.1.0-rc.7
+            tags = {key: clean_tag(text) for key in readings if isinstance(text := saved.get("/".join(key)), str)}
+            return readings, {key: text for key, text in tags.items() if text}
         except FileNotFoundError:
-            return {}
+            return {}, {}
         except (OSError, ValueError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
             # The readings come back with the next reads.
             log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, e, set_aside(self.path))
-            return {}
+            return {}, {}
 
     def put(self, reading: Reading) -> bool:
         """Keep the reading unless the account was already read, tried or signed out later. Returns
@@ -74,28 +88,27 @@ class Store:
                                               email=reading.email or current.email)
             elif not reading.email and current is not None and current.email:
                 reading = dataclasses.replace(reading, email=current.email)
-            # Another account signed in under this name. Its history goes before the reading is
-            # saved: a crash in between must not leave the old account's under the new one.
+            tags = self._tags
+            # Another account signed in under this name. The old one's history goes before the
+            # reading is saved: a crash in between must not leave it under the new account.
             if current is not None and current.email and sent.email and sent.email != current.email:
                 self.history.forget(sent.key)
-            readings = {**self._readings, reading.key: reading}
-            self._save(readings)
-            self._readings = readings
+                tags = {k: t for k, t in tags.items() if k != sent.key}
+            self._save({**self._readings, reading.key: reading}, tags)
             self.history.add(sent)
             return True
 
-    def remove(self, key: tuple[str, str], at: dt.datetime) -> None:
-        """Forgets an account signed out at this time, and its history, unless it was read later:
-        then it has been signed in again since. A reading from before that still comes in is not
+    def remove(self, key: Key, at: dt.datetime) -> None:
+        """Forgets an account signed out at this time, its tag and its history, unless it was read
+        later: then it has been signed in again since. A reading from before that still comes in is not
         kept either. Raises OSError when the file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(key)
             if current is None or _last(current) <= at:
                 self.history.forget(key)
             if current is not None and _last(current) <= at:
-                readings = {k: r for k, r in self._readings.items() if k != key}
-                self._save(readings)
-                self._readings = readings
+                self._save({k: r for k, r in self._readings.items() if k != key},
+                           {k: t for k, t in self._tags.items() if k != key})
             self._removed[key] = max(at, self._removed.get(key, at))
 
     def all(self) -> list[Reading]:
@@ -103,6 +116,25 @@ class Store:
         with self._lock:
             return sorted(self._readings.values(), key=lambda r: r.key)
 
-    def _save(self, readings: dict[tuple[str, str], Reading]) -> None:
-        replace_file(self.path, [json.dumps({"format": FORMAT, "readings": [r.to_json() for _, r in sorted(readings.items())]},
-                                            ensure_ascii=False, indent=1)])
+    def tags(self) -> dict[Key, str]:
+        """The accounts that have a tag, with it."""
+        with self._lock:
+            return dict(self._tags)
+
+    def tag(self, key: Key, text: str) -> None:
+        """Gives an account a tag, or takes it away when the text is empty. Nothing happens for an
+        account that is not here. Raises OSError when the file cannot be written; nothing changes
+        then."""
+        with self._lock:
+            if key not in self._readings:
+                return
+            tags = {k: t for k, t in self._tags.items() if k != key}
+            if text := clean_tag(text):
+                tags[key] = text
+            self._save(self._readings, tags)
+
+    def _save(self, readings: dict[Key, Reading], tags: dict[Key, str]) -> None:
+        data = {"format": FORMAT, "readings": [r.to_json() for _, r in sorted(readings.items())],
+                "tags": {"/".join(key): text for key, text in sorted(tags.items())}}
+        replace_file(self.path, [json.dumps(data, ensure_ascii=False, indent=1)])
+        self._readings, self._tags = readings, tags

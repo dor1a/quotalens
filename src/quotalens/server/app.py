@@ -1,6 +1,6 @@
 """The server's HTTP side, on the standard library: the page, its static files, a health check,
 POST /api/readings and /api/jobs for the watcher, and, when OpenID Connect is on, the sign-in
-routes and the windows for adding accounts and signing them out."""
+routes and the windows for adding accounts, tagging them and signing them out."""
 
 from __future__ import annotations
 
@@ -42,9 +42,10 @@ MAX_TRAILERS = 32
 SESSION_COOKIE = "quotalens_session"
 LOGIN_COOKIE = "quotalens_login"
 SIGN_IN_PATHS = ("/login", "/oidc/callback", "/logout")
-# Adding accounts and signing them out, for people in an admin group; missing when sign-in is off.
-ACCOUNT_WINDOWS = ("/accounts/new", "/accounts/sign-out", "/accounts/job", "/accounts/job/mark")
-ACCOUNT_FORMS = ("/accounts/new", "/accounts/sign-out", "/accounts/code", "/accounts/close")
+# Adding accounts, tagging them and signing them out, for people in an admin group; missing when
+# sign-in is off.
+ACCOUNT_WINDOWS = ("/accounts/new", "/accounts/tag", "/accounts/sign-out", "/accounts/job", "/accounts/job/mark")
+ACCOUNT_FORMS = ("/accounts/new", "/accounts/tag", "/accounts/sign-out", "/accounts/code", "/accounts/close")
 
 
 class Refused(Exception):
@@ -225,7 +226,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             query = self.requestline.split()[1].partition("?")[2]
             drawn = graph.render(store.history, readings, at, config.timezone, lang, _fields(query).get("range", ""))
             html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
-                               lang, session is not None and session.admin, window, drawn)
+                               lang, session is not None and session.admin, window, drawn, store.tags())
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
         def _lang(self) -> str:
@@ -248,22 +249,26 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             return next((r for r in store.all() if r.key == key), None)
 
         def _account_window(self, path: str) -> None:
-            """The windows for adding an account and signing one out (window.py)."""
+            """The windows for adding an account, tagging one and signing one out (window.py)."""
             found = self._admin()
             if found is None:
                 return
             sid, session = found
             if path == "/accounts/new":
                 self._page(session, window.add(session.form_token, self._lang()))
-            elif path == "/accounts/sign-out":
+            elif path in ("/accounts/tag", "/accounts/sign-out"):
                 target = self.requestline.split()[1]
                 reading = self._account(_fields(target.partition("?")[2]))
                 if reading is None:
                     self._redirect("/")
                     return
-                shown = page.shown_names([r for r in store.all() if r.service == reading.service])
-                self._page(session, window.sign_out(reading.service, reading.account,
-                                                    shown.get(reading.key, reading.account), session.form_token, self._lang()))
+                names = page.shown_names([r for r in store.all() if r.service == reading.service])
+                shown = names.get(reading.key, reading.account)
+                if path == "/accounts/tag":
+                    asked = window.tag(*reading.key, shown, store.tags().get(reading.key, ""), session.form_token, self._lang())
+                else:
+                    asked = window.sign_out(*reading.key, shown, session.form_token, self._lang())
+                self._page(session, asked)
             else:
                 job = board.of(sid)
                 if path == "/accounts/job/mark":
@@ -290,6 +295,14 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 following = "/"
             elif path == "/accounts/code":
                 board.paste(sid, form.get("job", ""), form.get("code", "").strip())
+            elif path == "/accounts/tag":
+                key = form.get("service", ""), form.get("account", "")
+                try:
+                    store.tag(key, form.get("tag", ""))
+                except OSError as e:
+                    log.error("could not save the tag of %s: %s", "/".join(key), e)
+                    raise Refused(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save the tag") from None
+                following = "/"
             else:
                 if path == "/accounts/new":
                     kind, service, account = SIGN_IN, form.get("service", ""), ""

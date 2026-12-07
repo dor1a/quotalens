@@ -1,4 +1,4 @@
-"""The windows over the page for adding an account and signing one out. Plain forms and links:
+"""The windows over the page for adding an account, tagging one and signing one out. Plain forms and links:
 window.js only loads a window again when its job has moved on."""
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from ..jobs import FAILED, OPEN, REASONS, SIGN_OUT
 from ..reading import SERVICES
+from ..store import MAX_TAG
 from .board import CHECKING, Job
 from .i18n import tr
 
@@ -46,16 +47,32 @@ def add(token: str, lang: str) -> str:
     return _window(tr(lang, "Add an account"), _form("/accounts/new", token, body))
 
 
-def sign_out_link(service: str, account: str) -> str:
-    return "/accounts/sign-out?" + urlencode({"service": service, "account": account})
+def link(window: str, service: str, account: str) -> str:
+    """Where an account's "sign-out" or "tag" window is."""
+    return f"/accounts/{window}?" + urlencode({"service": service, "account": account})
+
+
+def _account(service: str, account: str) -> str:
+    return (f'<input type="hidden" name="service" value="{escape(service)}">'
+            f'<input type="hidden" name="account" value="{escape(account)}">')
+
+
+def tag(service: str, account: str, shown: str, text: str, token: str, lang: str) -> str:
+    """Asks for the words under an account's name."""
+    body = (f'<p class="window-name">{escape(SERVICE_NAMES[service])} · {escape(shown)}</p>{_account(service, account)}'
+            f'<div class="field"><input name="tag" type="text" value="{escape(text)}" maxlength="{MAX_TAG}" autocomplete="off" '
+            f'autofocus aria-label="{escape(tr(lang, "Tag"))}" placeholder="{escape(tr(lang, "Development team"))}"></div>'
+            f'<p class="hint">{escape(tr(lang, "Everyone who opens the page sees it under the name. Leave it empty for no tag."))}</p>'
+            f'<div class="window-foot"><a class="button" href="/">{escape(tr(lang, "Cancel"))}</a>'
+            f'<button type="submit" class="button button-main">{escape(tr(lang, "Save"))}</button></div>')
+    return _window(tr(lang, "Tag"), _form("/accounts/tag", token, body))
 
 
 def sign_out(service: str, account: str, shown: str, token: str, lang: str) -> str:
     """Asks before an account is signed out."""
     body = (f'<p class="window-name">{escape(SERVICE_NAMES[service])} · {escape(shown)}</p>'
-            f'<p>{escape(tr(lang, "This deletes the sign-in kept here and takes the account and its graph off the page. The account itself stays as it is."))}</p>'
-            f'<input type="hidden" name="service" value="{escape(service)}">'
-            f'<input type="hidden" name="account" value="{escape(account)}">'
+            f'<p>{escape(tr(lang, "This deletes the sign-in kept here and takes the account, its tag and its graph off the page. The account itself stays as it is."))}</p>'
+            f'{_account(service, account)}'
             f'<div class="window-foot"><a class="button" href="/" autofocus>{escape(tr(lang, "Cancel"))}</a>'
             f'<button type="submit" class="button button-danger">{escape(tr(lang, "Sign out account"))}</button></div>')
     return _window(tr(lang, "Sign out account"), _form("/accounts/sign-out", token, body))

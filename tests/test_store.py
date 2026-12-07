@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from quotalens.reading import Reading, Window
-from quotalens.store import Store
+from quotalens.store import JOINER, MAX_TAG, Store
 
 NOW = dt.datetime(2026, 11, 26, 13, tzinfo=dt.timezone.utc)
 
@@ -45,6 +45,40 @@ class StoreTest(unittest.TestCase):
         store.put(Reading("claude", "work", later[3] + dt.timedelta(minutes=1), error="boom", email="other@example.com"))
         kept = Store(self.path).all()[0]
         self.assertEqual((kept.email, kept.error, kept.windows[0].used_percent), ("other@example.com", "boom", 5))
+
+    def test_tags(self):
+        work, home = ("claude", "work"), ("codex", "home")
+        store = Store(self.path)
+        store.tag(work, "nobody here")
+        self.assertEqual(store.tags(), {})
+        store.put(Reading(*work, NOW, email="dev@example.com"))
+        store.put(Reading(*home, NOW))
+        store.tag(work, "  개발\t팀\u202e ")
+        store.tag(home, "x" * 100)
+        store.put(Reading(*work, NOW + dt.timedelta(minutes=1), email="dev@example.com"))
+        self.assertEqual(store.tags(), {work: "개발 팀", home: "x" * MAX_TAG})
+        self.assertEqual(Store(self.path).tags(), store.tags())
+        woman_at_a_computer = chr(0x1F469) + JOINER + chr(0x1F4BB)
+        store.tag(home, woman_at_a_computer + " team")
+        self.assertEqual(store.tags()[home], woman_at_a_computer + " team")
+        store.tag(home, JOINER)
+        self.assertNotIn(home, store.tags())
+        store.tag(home, "x")
+        # They go with the account: another one under the same name, or a sign-out.
+        store.put(Reading(*work, NOW + dt.timedelta(minutes=2), email="new@example.com"))
+        store.remove(home, NOW)
+        self.assertEqual((store.tags(), Store(self.path).tags()), ({}, {}))
+
+    def test_a_file_without_tags_or_with_bad_ones_keeps_its_readings(self):
+        Store(self.path).put(Reading("claude", "work", NOW))
+        data = json.loads(self.path.read_text())
+        for tags in (None, [], "x", {"claude/work": 5}, {"claude/work": " "}, {"codex/gone": "x"}):
+            self.path.write_text(json.dumps({**data, "tags": tags}))
+            store = Store(self.path)
+            self.assertEqual((len(store.all()), store.tags()), (1, {}))
+        del data["tags"]
+        self.path.write_text(json.dumps(data))
+        self.assertEqual(len(Store(self.path).all()), 1)
 
     def test_a_broken_file_is_moved_aside(self):
         self.path.parent.mkdir(parents=True)

@@ -251,11 +251,12 @@ class WindowsTest(HttpTest):
         self.assertIn('http-equiv="refresh"', page)
         _, _, page = self.request("GET", "/", self.reader)
         self.assertNotIn("/accounts/", page)
-        for path in ("/accounts/new", "/accounts/job", "/accounts/job/mark", "/accounts/sign-out?service=claude&account=work"):
+        for path in ("/accounts/new", "/accounts/job", "/accounts/job/mark", "/accounts/tag?service=claude&account=work",
+                     "/accounts/sign-out?service=claude&account=work"):
             self.assertEqual(self.request("GET", path, self.reader)[0], 403, path)
             self.assertEqual(self.request("GET", path)[:2], (303, "/login"), path)
-        for path in ("/accounts/new", "/accounts/code", "/accounts/close", "/accounts/sign-out"):
-            form = {"token": "form-bob", "service": "claude", "account": "work"}
+        for path in ("/accounts/new", "/accounts/code", "/accounts/close", "/accounts/sign-out", "/accounts/tag"):
+            form = {"token": "form-bob", "service": "claude", "account": "work", "tag": "mine"}
             self.assertEqual(self.request("POST", path, self.reader, form)[0], 403, path)
             self.assertEqual(self.request("POST", path, "", form)[:2], (303, "/login"), path)
         self.assertEqual(self.jobs(), [])
@@ -263,10 +264,32 @@ class WindowsTest(HttpTest):
     def test_a_form_without_the_sessions_token_does_nothing(self):
         self.store.put(Reading("claude", "work", WHEN))
         for token in ({}, {"token": ""}, {"token": "form-bob"}, {"token": "\u00e9"}):
-            for path in ("/accounts/new", "/accounts/sign-out"):
-                form = {**token, "service": "claude", "account": "work"}
+            for path in ("/accounts/new", "/accounts/sign-out", "/accounts/tag"):
+                form = {**token, "service": "claude", "account": "work", "tag": "mine"}
                 self.assertEqual(self.request("POST", path, self.admin, form)[0], 403)
-        self.assertEqual(self.jobs(), [])
+        self.assertEqual((self.jobs(), self.store.tags()), ([], {}))
+
+    def test_tagging_an_account(self):
+        self.store.put(Reading("claude", "work", WHEN, email="w_1@example.com"))
+        link = 'href="/accounts/tag?service=claude&amp;account=work"'
+        self.assertIn(f'<a class="tag tag-add" {link}>+ Add tag</a>', self.request("GET", "/", self.admin)[2])
+        self.assertNotIn('class="tag', self.request("GET", "/", self.reader)[2])
+        self.assertIn("Claude · w_1</p>", self.request("GET", "/accounts/tag?service=claude&account=work", self.admin)[2])
+        form = {"token": "form-alice", "service": "claude", "account": "work", "tag": ' <개발> \n "팀" '}
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, form)[:2], (303, "/"))
+        tag = "&lt;개발&gt; &quot;팀&quot;"
+        self.assertIn(f'<span class="tag">{tag}</span>', self.request("GET", "/", self.reader)[2])
+        self.assertIn(f'<a class="tag" {link} title="Change the tag">{tag}</a>', self.request("GET", "/", self.admin)[2])
+        self.assertIn(f'value="{tag}"', self.request("GET", "/accounts/tag?service=claude&account=work", self.admin)[2])
+        with mock.patch("quotalens.store.replace_file", side_effect=OSError("full")), self.assertLogs("quotalens.server.app", "ERROR"):
+            self.assertEqual(self.request("POST", "/accounts/tag", self.admin, {**form, "tag": "other"})[0], 500)
+        self.assertEqual(self.store.tags(), {("claude", "work"): '<개발> "팀"'})
+        self.request("POST", "/accounts/tag", self.admin, {**form, "tag": " "})
+        self.assertEqual(self.store.tags(), {})
+        # Signed out in another window meanwhile.
+        self.assertEqual(self.request("POST", "/accounts/tag", self.admin, {**form, "account": "other"})[:2], (303, "/"))
+        self.assertEqual(self.request("GET", "/accounts/tag?service=claude&account=other", self.admin)[:2], (302, "/"))
+        self.assertEqual(self.store.tags(), {})
 
     def test_adding_a_codex_account(self):
         status, _, page = self.request("GET", "/accounts/new", self.admin)

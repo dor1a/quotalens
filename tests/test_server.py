@@ -251,12 +251,12 @@ class PageTest(unittest.TestCase):
                 Reading("claude", "sub", NOW),
                 Reading("codex", "main", NOW, email="jhkim@example.org")]
         html = page.render(rows, NOW, None, "dev")
-        self.assertIn('<div class="who" title="jhkim@example.com"><span class="name">jhkim</span></div>', html)
+        self.assertIn('<div class="who"><span class="name" title="jhkim@example.com">jhkim</span></div>', html)
         self.assertIn('<div class="who"><span class="name">sub</span></div>', html)
         # The account's own name is gone once the email is known.
         self.assertNotIn(">main<", html)
         # One name in two services is no clash: each service has its own section.
-        self.assertIn('<div class="who" title="jhkim@example.org"><span class="name">jhkim</span>', html)
+        self.assertIn('<div class="who"><span class="name" title="jhkim@example.org">jhkim</span>', html)
 
     def test_the_signed_in_name_has_its_initial_in_a_circle(self):
         html = page.render([], NOW, None, "dev", user="jhkim")
@@ -293,7 +293,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual([names[r.key] for r in rows],
                          ["jhkim@example.com", "jhkim@example.org", "jhkim@example.net", 'a"<b>'])
         html = page.render(rows, NOW, None, "dev")
-        self.assertIn('title="a&quot;&lt;b&gt;@example.com"><span class="name">a&quot;&lt;b&gt;</span>', html)
+        self.assertIn('<span class="name" title="a&quot;&lt;b&gt;@example.com">a&quot;&lt;b&gt;</span>', html)
         self.assertNotIn("<b>", html)
 
     def test_percent_is_rounded_down(self):
