@@ -237,12 +237,10 @@ class PageTest(unittest.TestCase):
                 Reading("claude", "sub", NOW),
                 Reading("codex", "main", NOW, email="jhkim@example.org")]
         html = page.render(rows, NOW, None, "dev")
-        self.assertIn('<div class="who" title="jhkim@example.com"><span class="name">jhkim</span>'
-                      '<span class="handle mono">main</span></div>', html)
+        self.assertIn('<div class="who" title="jhkim@example.com"><span class="name">jhkim</span></div>', html)
         self.assertIn('<div class="who"><span class="name">sub</span></div>', html)
-        # The account's own name shows under the email's even when the two are the same.
-        same = page.render([Reading("claude", "work", NOW, email="work@example.com")], NOW, None, "dev")
-        self.assertIn('<span class="name">work</span><span class="handle mono">work</span>', same)
+        # The account's own name is gone once the email is known.
+        self.assertNotIn(">main<", html)
         # One name in two services is no clash: each service has its own section.
         self.assertIn('<div class="who" title="jhkim@example.org"><span class="name">jhkim</span>', html)
 

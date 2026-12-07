@@ -148,11 +148,11 @@ def shown_names(rows: list[Reading]) -> dict[tuple[str, str], str]:
 
 
 def _who(r: Reading, shown: str) -> str:
-    """The account cell: the shown name, then, when the email is known, the account's own name
-    under it, as the watcher's login command takes that one. The whole email shows on hover."""
+    """The account cell: the shown name alone, with the whole email on hover. The account's own
+    name is not shown once the email is known; the login command on the page names it when it
+    is needed."""
     title = f' title="{escape(r.email)}"' if r.email else ""
-    handle = f'<span class="handle mono">{escape(r.account)}</span>' if r.email else ""
-    return f'<div class="who"{title}><span class="name">{escape(shown)}</span>{handle}</div>'
+    return f'<div class="who"{title}><span class="name">{escape(shown)}</span></div>'
 
 
 def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: str) -> str:
