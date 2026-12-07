@@ -4,6 +4,7 @@ for each limit window. English by default, Korean on request (i18n.py)."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import math
 from collections import Counter
 from html import escape
@@ -19,6 +20,9 @@ WARN = 70
 SIGN_IN_WARNING = dt.timedelta(days=3)
 CLOCK_SLACK = dt.timedelta(minutes=1)  # a reading this far ahead of the server's clock is shown as such
 SERVICE_NAMES = {"claude": "Claude", "codex": "Codex"}
+# The animal by the signed-in name at the top of the page, one per person. Any change to this
+# list, adding to it included, gives most people another animal.
+AVATARS = ("🐶", "🐱", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐧", "🦉", "🐙")
 # A window's length names it, as Codex's /status does: a length within 5% of one of these.
 LENGTHS = ((300, "5-hour"), (1440, "Daily"), (10080, "Weekly"), (43200, "Monthly"))
 # Names for windows whose length is not sent. A name with a model after a known prefix keeps
@@ -222,6 +226,13 @@ def _language_toggle(lang: str) -> str:
             f'lang="{other}" class="lang-toggle" title="{name}" aria-label="{name}">{GLOBE}</button></form>')
 
 
+def _avatar(user: str) -> str:
+    """The animal for a signed-in name. It comes from a hash of the name, not Python's hash(),
+    which changes with each process, so a person keeps the same one across restarts."""
+    digest = hashlib.sha256(user.encode("utf-8", "surrogatepass")).digest()
+    return AVATARS[int.from_bytes(digest[:4], "big") % len(AVATARS)]
+
+
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
            user: str | None = None, lang: str = "en") -> str:
     """The whole page for these readings at `now`, in `lang`, with the signed-in user when
@@ -231,7 +242,8 @@ def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, ver
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
-    account = (f'<div class="account"><span class="mono">{escape(user)}</span>'
+    account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{_avatar(user)}</span>'
+               f'<span class="mono">{escape(user)}</span></span>'
                f'<a href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
     return _PAGE.substitute(
         body=body, lang=lang, version=escape(version), account=account, language=_language_toggle(lang),

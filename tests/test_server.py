@@ -246,6 +246,18 @@ class PageTest(unittest.TestCase):
         # One name in two services is no clash: each service has its own section.
         self.assertIn('<div class="who" title="jhkim@example.org"><span class="name">jhkim</span>', html)
 
+    def test_the_signed_in_name_has_its_own_animal(self):
+        html = page.render([], NOW, None, "dev", user="jhkim")
+        self.assertIn('<span class="me"><span class="avatar" aria-hidden="true">🐶</span>'
+                      '<span class="mono">jhkim</span></span>', html)
+        # Fixed values: the animal comes from the name alone, so it stays across restarts and
+        # releases. hash() would give another one in each process.
+        self.assertEqual([page._avatar(n) for n in ("alice", "bob", "carol", "dave")], ["🐮", "🦁", "🐯", "🦊"])
+        self.assertEqual(len(set(page.AVATARS)), len(page.AVATARS))
+        # A name the token decoded with a lone surrogate still gets one rather than an error.
+        self.assertIn(page._avatar("x" + chr(0xD800)), page.AVATARS)
+        self.assertNotIn('class="avatar"', page.render([], NOW, None, "dev"))
+
     def test_two_accounts_of_one_service_with_one_name_before_the_at_show_whole_emails(self):
         rows = [Reading("claude", "main", NOW, email="jhkim@example.com"),
                 Reading("claude", "sub", NOW, email="jhkim@example.org"),
