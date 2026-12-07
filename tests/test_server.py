@@ -249,7 +249,10 @@ class PageTest(unittest.TestCase):
     def test_the_signed_in_name_has_its_own_animal(self):
         html = page.render([], NOW, None, "dev", user="jhkim")
         self.assertIn('<span class="me"><span class="avatar" aria-hidden="true">🐶</span>'
-                      '<span class="mono">jhkim</span></span>', html)
+                      '<span class="mono" title="jhkim">jhkim</span></span>', html)
+        # The title holds the whole name for when a long one is cut, escaped like the text.
+        odd = page.render([], NOW, None, "dev", user='a"<b')
+        self.assertIn('<span class="mono" title="a&quot;&lt;b">a&quot;&lt;b</span>', odd)
         # Fixed values: the animal comes from the name alone, so it stays across restarts and
         # releases. hash() would give another one in each process.
         self.assertEqual([page._avatar(n) for n in ("alice", "bob", "carol", "dave")], ["🐮", "🦁", "🐯", "🦊"])

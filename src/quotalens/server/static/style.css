@@ -74,7 +74,9 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 96px; }
 .account { display: flex; align-items: baseline; gap: 10px; min-width: 0; color: var(--ink-2); font-size: 12.5px; }
 .account a { color: var(--ink); white-space: nowrap; }
 .me { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
-.me .mono { overflow-wrap: anywhere; }
+/* A long name wraps. A run that cannot break, such as emoji joined into one character, is cut
+   with an ellipsis instead of widening the page; the title has the whole name. */
+.me .mono { min-width: 0; overflow-wrap: anywhere; overflow: clip; text-overflow: ellipsis; }
 .avatar {
   display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%;
   background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; line-height: 1;

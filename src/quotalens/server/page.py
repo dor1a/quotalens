@@ -243,7 +243,7 @@ def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, ver
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
     account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{_avatar(user)}</span>'
-               f'<span class="mono">{escape(user)}</span></span>'
+               f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'
                f'<a href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
     return _PAGE.substitute(
         body=body, lang=lang, version=escape(version), account=account, language=_language_toggle(lang),
