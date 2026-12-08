@@ -60,7 +60,7 @@ class Store:
             return readings, {key: text for key, text in tags.items() if text}
         except FileNotFoundError:
             return {}, {}
-        except (OSError, ValueError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        except (OSError, ValueError, RecursionError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
             # The readings come back with the next reads.
             log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, e, set_aside(self.path))
             return {}, {}
@@ -73,7 +73,7 @@ class Store:
         that does not say the account's email keeps the one before, and one that says another
         keeps nothing. Raises OSError when the file cannot be written; nothing changes then."""
         with self._lock:
-            current, sent = self._readings.get(reading.key), reading
+            current, sent = self._readings.get(reading.key), dataclasses.replace(reading, answered=False)  # only the store knows that
             if current is not None and reading.read_at < current.last_at:
                 return False
             if reading.key in self._removed and reading.read_at <= self._removed[reading.key]:
@@ -86,13 +86,15 @@ class Store:
             if sent.never_read:  # it brings no numbers
                 # A failure kept before 0.1.0 was not counted.
                 before = 0 if current is None else max(current.failures, int(bool(current.error)))
-                failures = min(before + 1, MAX_FAILURES)
+                # The watcher sends a reading again when it got no answer: that is one try.
+                again = before and sent.read_at == current.last_at
+                failures = before if again else min(before + 1, MAX_FAILURES)
             if failures and current is not None:
-                reading = dataclasses.replace(current, error=reading.error, tried_at=reading.read_at,
-                                              email=reading.email or current.email, failures=failures)
+                reading = dataclasses.replace(current, error=sent.error, tried_at=sent.read_at, email=sent.email or current.email,
+                                              failures=failures, answered=current.answered or not current.error)
             else:
-                reading = dataclasses.replace(reading, email=reading.email or (current.email if current is not None else ""),
-                                              failures=failures)
+                reading = dataclasses.replace(sent, email=sent.email or (current.email if current is not None else ""),
+                                              failures=failures, answered=not sent.error)
             tags = self._tags
             # The old account's history goes before the reading is saved: a crash in between must not
             # leave it under the new one.

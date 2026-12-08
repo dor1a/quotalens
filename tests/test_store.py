@@ -65,6 +65,23 @@ class StoreTest(unittest.TestCase):
         self.path.write_text(json.dumps(data))
         store = Store(self.path)
         self.assertEqual(put(7, error="x"), 2)
+        self.assertEqual([put(7, error="x"), put(8, error="x"), put(8, error="x")], [2, 3, 3])  # sent twice, tried once
+
+    def test_a_good_read_without_numbers_is_remembered(self):
+        later = [NOW + dt.timedelta(minutes=n) for n in range(5)]
+        store = Store(self.path)
+        store.put(Reading("codex", "home", later[0], error="down", answered=True))  # only the store says so
+        self.assertTrue(store.all()[0].never_read)
+        store.put(Reading("codex", "home", later[1]))
+        for at in later[2:4]:
+            store.put(Reading("codex", "home", at, error="down"))
+            store = Store(self.path)
+            kept = store.all()[0]
+            self.assertEqual((kept.never_read, kept.read_at, kept.tried_at), (False, later[1], at))
+        # Another account under the name has not been read.
+        store.put(Reading("codex", "work", later[0], email="a@example.com"))
+        store.put(Reading("codex", "work", later[1], error="down", email="b@example.com"))
+        self.assertTrue(store.all()[1].never_read)
 
     def test_tags(self):
         work, home = ("claude", "work"), ("codex", "home")
@@ -104,14 +121,14 @@ class StoreTest(unittest.TestCase):
     def test_a_broken_file_is_moved_aside(self):
         self.path.parent.mkdir(parents=True)
         for broken in (b"{not json", b"\xff", b'{"format":1,"readings":null}', b'{"format":1}',
-                       b'{"format":1,"readings":[{"service":"codex"}]}'):
+                       b'{"format":1,"readings":[{"service":"codex"}]}', b"[" * 100_000):
             self.path.write_bytes(broken)
             with self.assertLogs("quotalens.store", "WARNING"):
                 store = Store(self.path)
             self.assertEqual(store.all(), [], broken)
             self.assertFalse(self.path.exists())
         # Each one is kept under its own name.
-        self.assertEqual(len(list(self.path.parent.glob("readings.json.bad-*"))), 5)
+        self.assertEqual(len(list(self.path.parent.glob("readings.json.bad-*"))), 6)
 
     def test_a_failed_write_changes_nothing(self):
         store = Store(self.path)

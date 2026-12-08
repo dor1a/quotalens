@@ -86,6 +86,8 @@ KO = {
     "These accounts have no reading in this time.": "이 기간에는 고른 계정을 읽은 값이 없어요.",
     "No readings yet": "아직 읽은 값이 없어요",
     "The watcher sends one reading per account every interval.": "watcher가 주기마다 계정별로 읽은 값을 보내요.",
+    "If none comes in, check that the watcher is running and an account is signed in.":
+        "계속 비어 있으면 watcher가 실행 중인지, 로그인한 계정이 있는지 확인해 주세요.",
     "No {service} accounts yet.": "아직 {service} 계정이 없어요.",
     "Account": "계정",
     "Limit windows": "한도 창",

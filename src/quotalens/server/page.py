@@ -221,7 +221,7 @@ def _countdown(readings: list[Reading], now: dt.datetime, interval: int, lang: s
     """The time to the next read: the watcher rests for the interval after each round. The script
     (refresh.js) counts on from here."""
     since = _since_last(readings, now)
-    if not readings or since > quiet_limit(interval):
+    if not readings or since >= quiet_limit(interval):
         return ""
     left = max(0, interval - int(since.total_seconds()))
     label = "Next read in {time}"
@@ -232,7 +232,7 @@ def _countdown(readings: list[Reading], now: dt.datetime, interval: int, lang: s
 def _quiet(readings: list[Reading], now: dt.datetime, interval: int, lang: str) -> str:
     """The line above the tiles when no account was read or tried for that long."""
     quiet = _since_last(readings, now)
-    if quiet <= quiet_limit(interval):
+    if quiet < quiet_limit(interval):
         return ""
     text = tr(lang, "No reading has come in for {span}. Check that the watcher is running.", span=span_text(quiet, lang))
     return f'<p class="notice">{escape(text)}</p>'
@@ -313,7 +313,8 @@ def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, ver
         body = _quiet(readings, now, interval, lang) + _summary(readings, now, lang) + graph + "".join(_section(s, readings, colored, now, zone, lang, admin, view) for s in SERVICES)
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
-                f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
+                f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p>'
+                f'<p>{escape(tr(lang, "If none comes in, check that the watcher is running and an account is signed in."))}</p></div>')
     add = f'<a class="button" href="{escape(address("/accounts/new", view))}">+ {escape(tr(lang, "Add account"))}</a>' if admin else ""
     account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{escape(_initial(user))}</span>'
                f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'

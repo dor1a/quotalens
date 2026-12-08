@@ -4,6 +4,7 @@ address ever appears in what this module returns."""
 
 from __future__ import annotations
 
+import bisect
 import http.client
 import json
 import re
@@ -23,7 +24,7 @@ TEAMS_COLORS = {BAD: "Attention", WARN: "Warning", GOOD: "Good", PLAIN: "Default
 DISCORD_DESCRIPTION = 4096
 DISCORD_TOTAL = 6000
 TEAMS_SIZE = 27_000  # bytes; Teams takes 28 KB
-LINES = (50, 25, 12, 6, 3, 1)  # of one group, fewer until the message fits
+MAX_LINK = 2000  # a longer address of the page is left out, so that the lines have room
 # What Discord reads as formatting, a mention, a link or an emoji's name. A colon before a digit or
 # a space, as in a time, is none of them.
 MARKDOWN = re.compile(r"([\\*_~`|<>\[\]#@]|:(?=[^\s\d]))")
@@ -49,21 +50,36 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def _short(url: str) -> str:
+    return url if _units(url) <= MAX_LINK else ""
+
+
 def _fitting(groups: list[Group], lang: str, build: Callable[[list[Group]], dict], fits: Callable[[dict], bool]) -> dict:
     """The message with as many lines of each group as it can take, and how many are left out."""
-    message: dict = {}
-    for most in LINES:
-        message = build([g if len(g.lines) <= most else replace(g, lines=(
-            *g.lines[:most], Line("", tr(lang, "and {count} more", count=len(g.lines) - most)))) for g in groups])
-        if fits(message):
-            break
-    return message
+    def first(counts: list[int]) -> dict:
+        return build([g if len(g.lines) <= n else replace(g, lines=(
+            *g.lines[:n], Line("", tr(lang, "and {count} more", count=len(g.lines) - n)))) for g, n in zip(groups, counts)])
+
+    def most(low: int, high: int, counts: Callable[[int], list[int]]) -> int:
+        """The largest number from low, which is taken to fit, to high whose message fits."""
+        return low + bisect.bisect_left(range(low + 1, high + 1), True, key=lambda n: not fits(first(counts(n))))
+
+    every = [len(g.lines) for g in groups]
+    if fits(message := first(every)):
+        return message
+    same = most(0, max(every), lambda n: [n] * len(groups))
+    counts = [min(same, n) for n in every]
+    for i, n in enumerate(every):  # one group's long lines leave room for another's short ones
+        counts[i] = most(counts[i], n, lambda n: [*counts[:i], n, *counts[i + 1:]])
+    return first(counts)
 
 
 def discord(groups: list[Group], url: str, lang: str) -> dict:
     """One embed for each group, the last with a link to the page when its address is known. The
     link is in the text: Discord refuses a whole message for an address it does not like in the
     embed's own field for one."""
+    url = _short(url.replace(")", "%29"))
+
     def text(line: Line) -> str:
         name = f"**{MARKDOWN.sub(r'\\\1', line.name)}** " if line.name else ""
         return name + MARKDOWN.sub(r"\\\1", line.text)
@@ -71,7 +87,7 @@ def discord(groups: list[Group], url: str, lang: str) -> dict:
     def build(groups: list[Group]) -> dict:
         embeds = [{"title": g.title, "description": "\n".join(map(text, g.lines)), "color": DISCORD_COLORS[g.tone]} for g in groups]
         if url:
-            embeds[-1]["description"] += f"\n[{tr(lang, 'Open the page')}]({url.replace(')', '%29')})"
+            embeds[-1]["description"] += f"\n[{tr(lang, 'Open the page')}]({url})"
         return {"username": "quotalens", "allowed_mentions": {"parse": []}, "embeds": embeds}
 
     def fits(message: dict) -> bool:
@@ -84,6 +100,8 @@ def discord(groups: list[Group], url: str, lang: str) -> dict:
 def teams(groups: list[Group], url: str, lang: str) -> dict:
     """A card with the groups one under the other and a button to the page. The lines are text runs,
     which Teams shows as they are; a text block would read Markdown in an account's name."""
+    url = _short(url)
+
     def block(line: Line) -> dict:
         runs = [{"type": "TextRun", "text": line.name + " ", "weight": "Bolder"}] if line.name else []
         return {"type": "RichTextBlock", "spacing": "Small", "inlines": [*runs, {"type": "TextRun", "text": line.text}]}

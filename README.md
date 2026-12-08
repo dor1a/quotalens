@@ -118,7 +118,7 @@ Off until a webhook is set. The server looks every 5 minutes, puts all that is n
 | Cannot be read, Read again | The second try in a row has failed, and the first that works after that |
 | No readings coming in, Readings coming in again | No account was read or tried for two intervals and 5 minutes. The page says so too |
 
-The first message also has what was already so when the webhook was set. What each webhook was told is kept next to the readings, so a restart repeats nothing. When a message does not go through, the next one has whatever of it still holds. A message that gets too long lists as many accounts as fit and says how many more there are. A webhook's address is enough to post to it, so treat it like a password; the server does not log it.
+The first message also has what was already so when the webhook was set. What each webhook was told is kept next to the readings, so a restart repeats nothing, and neither does an account that is signed out and in again within an hour. When a message does not go through, the next one has whatever of it still holds. A message that gets too long lists as many accounts as fit and says how many more there are. A webhook's address is enough to post to it, so treat it like a password; the server does not log it.
 
 To send a test message, in `deploy/compose`:
 

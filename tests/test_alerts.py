@@ -17,7 +17,7 @@ from quotalens.server import notify
 from quotalens.server.__main__ import main
 from quotalens.server.alerts import EVERY, Alerts, State, groups, look
 from quotalens.server.config import Config
-from quotalens.server.notify import BAD, Group, Line
+from quotalens.server.notify import BAD, WARN, Group, Line
 from quotalens.store import Store
 
 UTC = dt.timezone.utc
@@ -100,6 +100,46 @@ class LookTest(unittest.TestCase):
         failing = read(95, NOW - 2 * HOUR, error="down", tried_at=NOW, login_expires_at=NOW + DAY, failures=2)
         self.assertEqual(self.follow((NOW, [failing, other]), (NOW, [other]), (NOW, [])), [["near", "ending", "failing"], [], []])
 
+    def test_an_account_back_within_the_hour_is_told_nothing_twice(self):
+        minute = dt.timedelta(minutes=1)
+
+        def back(after, percent=95, email="a@example.com", **more):
+            steps = [(NOW, [read(95, email="a@example.com")]), (NOW + 5 * minute, []), (NOW + 10 * minute, [])]
+            return self.follow(*steps, (NOW + after, [read(percent, NOW + after, email=email, **more)]))[-1]
+
+        self.assertEqual(back(15 * minute), [])
+        self.assertEqual(back(15 * minute, email=""), [])
+        self.assertEqual(back(15 * minute, 100), ["full"])
+        self.assertEqual(back(15 * minute, email="b@example.com"), ["near"])
+        self.assertEqual(back(66 * minute), ["near"])
+        # It was back in time, and the look came after that.
+        told = State()
+        for now, readings, expected in ((NOW, [read(95)], ["near"]), (NOW + 5 * minute, [], []), (NOW + 65 * minute, [read(95, NOW + 63 * minute)], [])):
+            events, told = look(readings, told, now, NOW, INTERVAL)
+            self.assertEqual(kinds(events), expected)
+        # Its first read fails: that says nothing about the window.
+        failed = Reading("claude", "work", NOW + 15 * minute, error="down", failures=1)
+        steps = [(NOW, [read(95, NOW, NOW + 6 * minute)]), (NOW + 5 * minute, []), (failed.read_at, [failed]), (NOW + HOUR, [read(3, NOW + HOUR, RESET)])]
+        self.assertEqual(self.follow(*steps), [["near"], [], [], ["reset"]])
+        # A file from the first 0.1.0 images does not say when an account went.
+        told = look([read(95)], State(), NOW, NOW, INTERVAL)[1].to_json()
+        del told["accounts"]["claude/work"]["gone_at"]
+        self.assertEqual(look([read(96)], State.from_json(told), NOW, NOW, INTERVAL)[0], [])
+
+    def test_a_reset_that_moves_the_next_one_by_less_than_an_hour(self):
+        later, soon = NOW + HOUR / 2, dt.timedelta(minutes=50)
+        # A reset pass used 50 minutes into the window.
+        self.assertEqual(self.follow((NOW, [read(95)]), (later, [read(80, later, RESET + soon)])), [["near"], ["reset"]])
+        self.assertEqual(self.follow((NOW, [read(100)]), (later, [read(92, later, RESET + soon)])), [["full"], ["near"]])
+        # The time it was told with has passed.
+        self.assertEqual(self.follow((NOW, [read(91, NOW, NOW + HOUR / 4)]), (later, [read(88, later, NOW + HOUR)])), [["near"], ["reset"]])
+
+    def test_a_report_without_any_window_is_a_reset_once_the_time_has_passed(self):
+        soon, later = NOW + HOUR / 2, NOW + 2 * HOUR
+        steps = [(NOW, [read(95, NOW, NOW + HOUR)]), (soon, [Reading("claude", "work", soon)]), (later, [Reading("claude", "work", later)]),
+                 (later + HOUR, [Reading("claude", "work", later + HOUR)])]
+        self.assertEqual(self.follow(*steps), [["near"], [], ["reset"], []])
+
     def test_a_sign_in_is_told_before_it_ends_and_when_it_has(self):
         ends = NOW + 4 * DAY
         steps = [(now, [read(1, now, now + DAY, login_expires_at=ends)]) for now in (NOW, NOW + DAY, NOW + 2 * DAY)]
@@ -132,6 +172,8 @@ class LookTest(unittest.TestCase):
         # The server itself was down: it waits as long again, and does not take its own start for a reading.
         self.assertEqual(self.follow((quiet, [read(1)]), (quiet + HOUR, [read(1)]), since=quiet), [[], []])
         self.assertEqual(self.follow((quiet, [read(1)]), (quiet + HOUR + HOUR / 4, [read(1)]), since=quiet), [[], ["quiet"]])
+        limit = NOW + dt.timedelta(minutes=65)
+        self.assertEqual(self.follow((limit - dt.timedelta(seconds=1), [read(1)]), (limit, [read(1)])), [[], ["quiet"]])
         told = look([read(1)], State(quiet=True), quiet, quiet, INTERVAL)
         self.assertEqual((kinds(told[0]), told[1].quiet), ([], True))
         self.assertEqual(self.follow((NOW, [])), [[]])
@@ -205,14 +247,40 @@ class MessageTest(unittest.TestCase):
         long = [Group(f"Title {n}", BAD, tuple(Line("가_" * 40, "나*" * 120) for _ in range(60))) for n in range(9)]
         embeds = notify.discord(long, "https://page.example", "en")["embeds"]
         self.assertLessEqual(sum(len(e["title"]) + len(e["description"]) for e in embeds), 6000)
-        self.assertIn("\nand 59 more", embeds[0]["description"])
+        for e in embeds:
+            self.assertTrue(e["description"].removesuffix("\n[Open the page](https://page.example)").endswith(
+                f"and {60 - e['description'].count('나') // 120} more"))
         card = notify.teams(long, "https://page.example", "en")
         self.assertLessEqual(len(json.dumps(card, ensure_ascii=False).encode()), 28 * 1024)
-        few = [Group("Title", BAD, tuple(Line(f"account-{n}", "(Claude) Weekly 95% used") for n in range(40)))]
+        def lines(count):
+            return [Group("Title", BAD, tuple(Line(f"account-{n}", "(Claude) Weekly 95% used") for n in range(count)))]
+
         for build in (notify.discord, notify.teams):
-            text = json.dumps(build(few, "", "en"))
-            self.assertIn("account-39", text)
+            text = json.dumps(build(lines(70), "", "en"))
+            self.assertIn("account-69", text)
             self.assertNotIn("more", text)
+        # As many as fit, not a round number.
+        description = notify.discord(lines(500), "", "en")["embeds"][0]["description"]
+        self.assertTrue(4096 - 60 < len(description) <= 4096, len(description))
+        self.assertTrue(description.endswith(f"\nand {500 - description.count('account-')} more"))
+
+    def test_room_that_long_lines_leave_goes_to_short_ones(self):
+        groups = [Group("Near", WARN, tuple(Line(f"near-{n}", "95%") for n in range(400))),
+                  Group("Failing", BAD, tuple(Line(f"failing-{n}", "x" * 160) for n in range(400)))]
+        near, failing = (e["description"] for e in notify.discord(groups, "", "en")["embeds"])
+        self.assertGreater(near.count("near-"), 2 * failing.count("failing-"))
+        self.assertGreater(failing.count("failing-"), 10)
+        self.assertTrue(6000 - 180 < len(near + failing) + len("NearFailing") <= 6000)
+        for text, word in ((near, "near-"), (failing, "failing-")):
+            self.assertTrue(text.endswith(f"\nand {400 - text.count(word)} more"), text[-40:])
+
+    def test_an_address_that_is_too_long_is_left_out(self):
+        group = [Group("Title", BAD, (Line("work", "x"),))]
+        for build in (notify.discord, notify.teams):
+            self.assertIn("Open the page", json.dumps(build(group, "https://page.example/" + "x" * 1000, "en")))
+            for tail in ("x" * 4100, ")" * 1900 + "x" * 28000):
+                self.assertNotIn("Open the page", json.dumps(build(group, "https://page.example/" + tail, "en")))
+        self.assertNotIn("Open", json.dumps(notify.discord(group, "https://page.example/" + ")" * 1900, "en")))  # three characters each there
 
 
 class Receiver:
@@ -276,7 +344,7 @@ class AlertsTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "readings.json"
         self.store = Store(self.path)
-        self.now, self.sent, self.answer = NOW, [], {}
+        self.now, self.awake, self.sent, self.answer = NOW, 0.0, [], {}
         self.config = Config("127.0.0.1", 0, str(self.path), "", None, discord_webhook="https://d.example/secret-d",
                              teams_webhook="https://t.example/secret-t")
 
@@ -287,7 +355,11 @@ class AlertsTest(unittest.TestCase):
         return self.answer.get(name, "")
 
     def alerts(self, config=None):
-        return Alerts(config or self.config, self.store, lambda: self.now, self.post)
+        return Alerts(config or self.config, self.store, lambda: self.now, self.post, lambda: self.awake)
+
+    def after(self, minutes, asleep=False):
+        self.now += dt.timedelta(minutes=minutes)
+        self.awake += 0 if asleep else 60 * minutes
 
     def test_each_channel_is_told_once_across_restarts(self):
         self.store.put(read(95))
@@ -325,7 +397,7 @@ class AlertsTest(unittest.TestCase):
         self.alerts().check()
         key = next(iter(json.loads(file.read_text())["channels"]))
         for broken in ("{", "[]", '{"format": 2}', '{"format": 1, "channels": []}', '{"format": 1, "channels": {"KEY": {"accounts": 1}}}',
-                       '{"format": 1, "channels": {"KEY": {"accounts": {"x": {}}, "quiet": false}}}'):
+                       '{"format": 1, "channels": {"KEY": {"accounts": {"x": {}}, "quiet": false}}}', "[" * 100_000):
             file.write_text(broken.replace("KEY", key))
             self.sent.clear()
             with self.assertLogs("quotalens.server.alerts", "WARNING"):
@@ -333,7 +405,7 @@ class AlertsTest(unittest.TestCase):
             alerts.check()
             self.assertEqual(len(self.sent), 2, broken)
             self.alerts()  # what was written since can be read
-        self.assertEqual(len(list(file.parent.glob("*.bad-*"))), 6)
+        self.assertEqual(len(list(file.parent.glob("*.bad-*"))), 7)
 
     def test_a_broken_file_that_cannot_be_moved_does_not_stop_the_server(self):
         self.path.with_suffix(".alerts.json").write_text("{")
@@ -359,17 +431,37 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual([name for name, _ in self.sent], ["discord", "teams", "discord"])
         self.assertNotIn("secret", self.path.with_suffix(".alerts.json").read_text())
 
-    def test_after_sleep_the_watcher_gets_its_time_again(self):
+    def test_time_asleep_does_not_count_as_time_without_readings(self):
         self.store.put(read(1))
         alerts = self.alerts()
-        self.now += 10 * HOUR
-        for _ in range(5):
+        for minutes, asleep in ((55, False), (600, True), (5, False), (16, True), (4, False)):
+            self.after(minutes, asleep)
             alerts.check()
-            self.now += dt.timedelta(seconds=EVERY)
-        self.assertEqual(self.sent, [])
-        for _ in range(12):
+            self.assertEqual(self.sent, [], minutes)
+        self.after(1)  # 65 minutes awake
+        alerts.check()
+        self.assertEqual([name for name, _ in self.sent], ["discord", "teams"])
+
+    def test_a_reading_right_after_sleep_is_counted_from(self):
+        self.store.put(read(1))
+        alerts = self.alerts()
+        self.after(480, asleep=True)
+        self.store.put(read(1, self.now))
+        for minutes in (5, 55, 4):
+            self.after(minutes)
             alerts.check()
-            self.now += dt.timedelta(seconds=EVERY)
+            self.assertEqual(self.sent, [], minutes)
+        self.after(1)
+        alerts.check()
+        self.assertEqual([name for name, _ in self.sent], ["discord", "teams"])
+
+    def test_a_server_that_was_held_up_goes_on_counting(self):
+        self.store.put(read(1))
+        alerts = self.alerts()
+        self.after(55)
+        alerts.check()
+        self.after(16)
+        alerts.check()
         self.assertEqual([name for name, _ in self.sent], ["discord", "teams"])
 
     def test_the_thread_goes_on_after_an_error_and_stops(self):

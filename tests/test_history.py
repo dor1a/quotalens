@@ -4,6 +4,7 @@ import json
 import re
 import tempfile
 import unittest
+from itertools import accumulate
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -190,7 +191,11 @@ class GraphTest(unittest.TestCase):
 
     @staticmethod
     def data(page):
-        return json.loads(html.unescape(re.search(r'data-graph="([^"]*)"', page)[1]))
+        """What the script gets, each account's values as [time, percent] again."""
+        data = json.loads(html.unescape(re.search(r'data-graph="([^"]*)"', page)[1]))
+        for s in data["series"]:
+            s["values"] = [[at, p] for at, p in zip(accumulate(s["values"][::2]), s["values"][1::2], strict=True)]
+        return data
 
     @staticmethod
     def times(page):
@@ -210,8 +215,8 @@ class GraphTest(unittest.TestCase):
         self.add(HOME, ago=1, percent=60.9)
         page = self.render()
         second, first = self.data(page)["series"]
-        self.assertEqual((first["name"], first["service"], [v[1] for v in first["values"]]), ("home", "Codex", ["60"]))
-        self.assertEqual((second["name"], second["service"], [v[1] for v in second["values"]]), ("me", "Claude", ["20", "25"]))
+        self.assertEqual((first["name"], first["service"], [v[1] for v in first["values"]]), ("home", "Codex", [60]))
+        self.assertEqual((second["name"], second["service"], [v[1] for v in second["values"]]), ("me", "Claude", [20, 25]))
         self.assertIn('d="M500.0 800.0L506.0 750.0"', page)
         self.assertIn('h0"', page)  # a single point is a dot
         self.assertIn('aria-label="Weekly usage, last 7d: me (Claude) 25%, home (Codex) 60%"', page)
@@ -250,10 +255,18 @@ class GraphTest(unittest.TestCase):
         for half_hours in range(90 * 48 - 1, -1, -1):
             self.add(ago=half_hours / 2, percent=99 if half_hours == 2001 else half_hours % 336 / 10)
         values = self.data(self.render("90d"))["series"][0]["values"]
-        self.assertLessEqual(len(values), 2 * graph.BUCKETS + 2)
-        self.assertIn([AT - 2001 * 1800, "99"], values)
-        self.assertEqual(values[-1], [AT, "0"])
+        self.assertLessEqual(len(values), graph.VALUES + 2)
+        self.assertIn([AT - 2001 * 1800, 99], values)
+        self.assertEqual(values[-1], [AT, 0])
         self.assertEqual(values, sorted(values, key=lambda v: v[0]))
+
+    def test_a_month_of_reads_is_all_there_for_the_script(self):
+        for half_hours in range(30 * 48 - 1, -1, -1):
+            self.add(ago=half_hours / 2, percent=half_hours % 336 / 4)
+        page = self.render("30d")
+        self.assertEqual(self.data(page)["series"][0]["values"], [[AT - n * 1800, n % 336 // 4] for n in range(30 * 48 - 1, -1, -1)])
+        line = re.search(r'<path class="line-1" d="([^"]+)"', page.partition("graph-plot")[2])[1]
+        self.assertLessEqual(line.count("L"), 2 * graph.BUCKETS + 2)
 
     def test_past_100_the_scale_grows(self):
         self.add(percent=100)

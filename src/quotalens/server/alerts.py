@@ -4,7 +4,8 @@ Told once each: a limit window that gets to 90% and to 100%, its reset after tha
 that ends within 3 days and one that has ended, an account that cannot be read and one that can be
 again, and readings that stop coming in and start again. What a channel was told is kept in a
 file next to the readings and moves on only when the channel took the message, so one it did not
-take is tried again and a restart repeats nothing."""
+take is tried again and a restart repeats nothing. An account that is signed out keeps what was
+told about it for an hour, so signing in again repeats nothing either."""
 
 from __future__ import annotations
 
@@ -14,9 +15,10 @@ import hashlib
 import json
 import logging
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from zoneinfo import ZoneInfo
 
 from ..files import replace_file, set_aside
@@ -36,6 +38,10 @@ EVERY = 300  # seconds between two looks
 FULL = 100
 FAILURES = 2  # reads in a row that have to fail before that is told
 SAME = dt.timedelta(hours=1)  # two times of one reset or one sign-in's end are never further apart
+SLIGHT = dt.timedelta(minutes=5)  # a reset that moves by no more than this is the same one
+DROP = 5  # a window this many points under what was told has not just been corrected
+GONE = dt.timedelta(hours=1)  # an account signed out and in again within this goes on as it was
+SLEEP = dt.timedelta(minutes=1)  # a clock that is ahead by more than this was not just set right
 MAX_NAME = 80
 MAX_REASON = 160
 # In the order a message has them.
@@ -70,9 +76,11 @@ class Told:
     sign_in: str = ""  # ending or ended
     sign_in_ends_at: dt.datetime | None = None
     failing: bool = False
+    gone_at: dt.datetime | None = None  # when the account was first missing
 
     def to_json(self) -> dict:
         return {"email": self.email, "sign_in": self.sign_in, "sign_in_ends_at": time_text(self.sign_in_ends_at), "failing": self.failing,
+                "gone_at": time_text(self.gone_at),
                 "windows": {name: {"percent": w.percent, "resets_at": time_text(w.resets_at), "length_minutes": w.length_minutes}
                             for name, w in self.windows.items()}}
 
@@ -87,7 +95,7 @@ class Told:
         ends = parse_time(data["sign_in_ends_at"])
         if data["sign_in"] not in (("ending", "ended") if ends else ("",)) or not isinstance(data["email"], str):
             raise ValueError("bad account")
-        return cls(data["email"], windows, data["sign_in"], ends, data["failing"] is True)
+        return cls(data["email"], windows, data["sign_in"], ends, data["failing"] is True, parse_time(data.get("gone_at")))  # not in the first 0.1.0 images
 
 
 @dataclass(frozen=True)
@@ -110,14 +118,27 @@ class State:
         return cls(accounts, data["quiet"] is True)
 
 
+def _anew(before: Level, w: Window, read_at: dt.datetime) -> bool:
+    """Whether a window has started again since it was told. A reset pass used early in a window moves
+    its end by less than an hour; the share then falls, or the end it was told with has passed."""
+    if w.used_percent < CLEAR:
+        return True
+    if w.resets_at is None or before.resets_at is None:
+        return False
+    moved = w.resets_at - before.resets_at
+    return moved > SAME or (moved > SLIGHT and (before.resets_at <= read_at or w.used_percent < before.percent - DROP))
+
+
 def _look_at_windows(r: Reading, told: dict[str, Level], now: dt.datetime) -> tuple[list[Event], dict[str, Level]]:
+    if r.never_read:
+        return [], told
     events, kept = [], {}
     for w in r.windows:
         before = told.get(w.name)
         # Numbers from before a reset that has passed say nothing new; the next reading does.
         if w.resets_at is None or w.resets_at > now:
             percent = FULL if w.used_percent >= FULL else NEAR if w.used_percent >= NEAR else 0
-            if before and (w.used_percent < CLEAR or (w.resets_at and before.resets_at and w.resets_at - before.resets_at > SAME)):
+            if before and _anew(before, w, r.read_at):
                 before = None
                 if not percent:
                     events.append(Event("reset", r, w))
@@ -133,7 +154,7 @@ def _look_at_windows(r: Reading, told: dict[str, Level], now: dt.datetime) -> tu
             continue
         if before.resets_at > r.read_at:
             kept[name] = before
-        elif r.windows:
+        else:
             events.append(Event("reset", r, Window(name, 0, None, before.length_minutes)))
     return events, kept
 
@@ -159,24 +180,30 @@ def _look_at(r: Reading, told: Told, now: dt.datetime) -> tuple[list[Event], Tol
     elif not told.failing and r.failures >= FAILURES and sign_in != "ended":
         failing = True
         events.append(Event("failing", r))
-    return events, Told(r.email, windows, sign_in, ends if sign_in else None, failing)
+    return events, Told(r.email or told.email, windows, sign_in, ends if sign_in else None, failing)
 
 
 def look(readings: list[Reading], state: State, now: dt.datetime, since: dt.datetime, interval: int) -> tuple[list[Event], State]:
     """What to tell a channel that was told `state`, and its state afterwards. The server has been
     up since `since`; readings cannot have come in before that. Accounts that are no longer there
-    are forgotten without a word."""
+    are forgotten without a word, once they have been gone for a while."""
     events: list[Event] = []
     accounts = {}
     for r in readings:
-        found, told = _look_at(r, state.accounts.get(r.key, Told()), now)
+        told = state.accounts.get(r.key, Told())
+        found, told = _look_at(r, Told() if told.gone_at and r.last_at - told.gone_at >= GONE else told, now)
         events += found
-        if told != Told(r.email):  # there is something to hold
+        if told != Told(told.email):  # there is something to hold
             accounts[r.key] = told
+    for key in state.accounts.keys() - {r.key for r in readings}:
+        told = state.accounts[key]
+        gone_at = told.gone_at or now
+        if now - gone_at < GONE:
+            accounts[key] = replace(told, gone_at=gone_at)
     quiet = False
     if readings:
         newest = max(readings, key=lambda r: r.last_at)
-        quiet = now - (newest.last_at if state.quiet else max(newest.last_at, since)) > quiet_limit(interval)
+        quiet = now - (newest.last_at if state.quiet else max(newest.last_at, since)) >= quiet_limit(interval)
         if quiet != state.quiet:
             events.append(Event("quiet" if quiet else "back", newest))
     return events, State(accounts, quiet)
@@ -238,15 +265,17 @@ def send_test(config: Config) -> dict[str, str]:
 
 class Alerts:
     def __init__(self, config: Config, store: Store, clock: Callable[[], dt.datetime] | None = None,
-                 post: Callable[[str, dict], str] = notify.post) -> None:
-        self.config, self.store, self._post = config, store, post
+                 post: Callable[[str, dict], str] = notify.post, awake: Callable[[], float] = time.monotonic) -> None:
+        """`awake` counts seconds and stands still while the machine is asleep."""
+        self.config, self.store, self._post, self._awake = config, store, post, awake
         self._clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self.path = store.path.with_suffix(".alerts.json")
         # By webhook, so that another one in its place starts anew. Its address itself is not written down.
         self._keys = {name: f"{name}-{hashlib.sha256(url.encode()).hexdigest()[:16]}" for name, url in channels(config).items()}
         self._states = self._load()
         self._unsaved = False
-        self._since = self._looked = self._clock()
+        self._since = self._clock()
+        self._looked = self._since, self._awake()
         self._trouble: dict[str, str] = {}  # why a channel did not take the last message
 
     def _load(self) -> dict[str, State]:
@@ -257,7 +286,7 @@ class Alerts:
             return {key: State.from_json(state) for key, state in data["channels"].items() if key in self._keys.values()}
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
             # What holds now is told once more.
             log.warning("%s could not be read (%s); starting empty", self.path, type(e).__name__)
             with contextlib.suppress(OSError):  # the page works without alerts
@@ -276,11 +305,16 @@ class Alerts:
 
     def check(self) -> None:
         """Looks once and tells every channel what is new to it."""
-        now = self._clock()
-        if abs(now - self._looked) > dt.timedelta(seconds=3 * EVERY):
-            self._since = now  # this machine was asleep, and the watcher with it
-        self._looked = now
+        now, awake = self._clock(), self._awake()
         readings, tags, lang = self.store.all(), self.store.tags(), self.config.alert_lang
+        up = dt.timedelta(seconds=awake - self._looked[1])
+        asleep = now - self._looked[0] - up
+        last = max([self._since, *(r.last_at for r in readings)])
+        # The watcher was asleep too, so that time does not count as time without readings, unless one
+        # has come in since.
+        if asleep > SLEEP and last < now - up:
+            self._since = min(now, last + asleep)
+        self._looked = now, awake
         for name, webhook in channels(self.config).items():
             before = self._states.get(self._keys[name], State())
             events, after = look(readings, before, now, self._since, self.config.interval)

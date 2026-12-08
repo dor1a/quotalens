@@ -15,7 +15,16 @@
       timeZone: graph.zone, month: "short", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
     });
     var times = [];
-    graph.series.forEach(function (s) { s.values.forEach(function (v) { times.push(v[0]); }); });
+    // The values come as one list: the seconds since the one before and the percent, in turn.
+    graph.series.forEach(function (s) {
+      var time = 0, values = [];
+      for (var i = 0; i < s.values.length; i += 2) {
+        time += s.values[i];
+        values.push([time, s.values[i + 1]]);
+        times.push(time);
+      }
+      s.values = values;
+    });
     times.sort(function (a, b) { return a - b; });
     var at = -1;
 

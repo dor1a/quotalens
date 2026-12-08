@@ -32,7 +32,8 @@ USAGE = "usage"  # the list with the highest first; else Claude before Codex and
 DATE_STEP = {30: 5, 90: 15}  # days between two dates under the graph
 WEEKDAYS = "월화수목금토일"
 COLORS = 8  # then the same colors with a dashed line, then gray
-BUCKETS = 240  # the parts of the graph's width that keep only their lowest and highest point
+BUCKETS = 240  # the parts of the graph's width in which a line has only its lowest and highest point
+VALUES = 1500  # an account's values for the script, a month of reads every half hour; more are thinned to that
 GAP = 3 * 3600  # a line is broken where an account was not read for longer than this
 SIZE = 1000  # both sides of the lines' own coordinates, stretched to the graph's size
 
@@ -49,16 +50,23 @@ def _values(points: list[Point]) -> list[Value]:
     return [(at, share[1]) for at, windows in points if (share := next((w for w in windows if _weekly(w[0], w[2])), None))]
 
 
-def _thin(run: list[Value], start: float, seconds: float) -> list[Value]:
-    """At most two values for each part of the width, the lowest and the highest, so the height a
-    window reached before its reset stays. Both ends of the run always stay."""
+def _thin(run: list[Value], start: float, seconds: float, parts: int) -> list[Value]:
+    """At most two values for each of this many parts of the width, the lowest and the highest, so
+    the height a window reached before its reset stays. Both ends of the run always stay."""
     buckets: dict[int, list[Value]] = {}
     for value in run:
-        buckets.setdefault(int((value[0] - start) / seconds * BUCKETS), []).append(value)
+        buckets.setdefault(int((value[0] - start) / seconds * parts), []).append(value)
     kept = {run[0], run[-1]}
     for bucket in buckets.values():
         kept |= {min(bucket, key=lambda v: v[1]), max(bucket, key=lambda v: v[1])}
     return sorted(kept)
+
+
+def _flat(values: list[Value]) -> list[int | float]:
+    """The values in one list, each as the seconds since the one before (the first as its time) and its
+    percent. This is most of the page, and much shorter than pairs."""
+    times = [0] + [at for at, _ in values]
+    return [n for (at, percent), before in zip(values, times) for n in (at - before, json.loads(percent_text(percent)))]
 
 
 def _runs(values: list[Value], gap: float) -> list[list[Value]]:
@@ -135,9 +143,11 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         if values:
             gap = max(GAP, 3 * statistics.median(b[0] - a[0] for a, b in pairwise(values))) if len(values) > 1 else GAP
             runs = _runs(values, gap)
+            if len(values) > VALUES:
+                values = [v for run in runs for v in _thin(run, start, seconds, VALUES // 2)]
             if len(values) > BUCKETS:
-                runs = [_thin(run, start, seconds) for run in runs]
-            series.append((key, _color(slot), runs))
+                runs = [_thin(run, start, seconds, BUCKETS) for run in runs]
+            series.append((key, _color(slot), runs, values))
     series.sort(key=lambda s: (list(SERVICE_NAMES).index(s[0][0]), names[s[0]].casefold(), s[0]))
     if sort == USAGE:
         series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end
@@ -158,7 +168,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         return f'<section class="graph">{head}<div class="graph-empty">{escape(tr(lang, text))}</div></section>'
 
     # A window can go past 100%; the graph then reaches to the next hundred.
-    top = 100 * max(1, math.ceil(max(v[1] for _, _, runs in drawn for run in runs for v in run) / 100))
+    top = 100 * max(1, math.ceil(max(v[1] for _, _, runs, _ in drawn for run in runs for v in run) / 100))
 
     def x(at: float) -> float:
         return (at - start) / seconds
@@ -167,7 +177,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         return 1 - percent / top
 
     paths, dots, rows, data = [], [], [], []
-    for key, color, runs in listed:
+    for key, color, runs, values in listed:
         last, name, service_name = runs[-1][-1], names[key], SERVICE_NAMES[key[0]]
         off = accounts and key not in accounts
         rows.append(f'<li><a href="{link(picked, service, accounts ^ {key})}"{" class=\"graph-off\"" if off else ""}'
@@ -182,7 +192,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         dots.append(f'<circle class="{color}" cx="{x(last[0]):.2%}" cy="{y(last[1]):.2%}" r="4"/>')
         # The runs go along because thinned values can lie further apart than a gap.
         data.append({"name": name, "service": service_name, "color": color, "runs": [[run[0][0], run[-1][0]] for run in runs],
-                     "values": [[at, percent_text(p)] for run in runs for at, p in run]})
+                     "values": _flat(values)})
     order = _tabs(tr(lang, "Order of the list"), [(tr(lang, text), _link(by, picked, service, accounts), by == (sort if sort == USAGE else ""))
                                                   for text, by in (("By name", ""), ("By usage", USAGE))]) if len(listed) > 1 else ""
     lines = "".join(f'<line x1="0" x2="100%" y1="{n * 25}%" y2="{n * 25}%"/>' for n in range(5))
@@ -190,12 +200,12 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
     times = "".join(f'<text x="{x(t.timestamp()):.2%}" y="50%" dy="0.35em">{escape(text)}</text>'
                     for t, text in _ticks(DAYS[picked], now, zone, lang) if 0.01 <= x(t.timestamp()) <= 0.99)
     label = tr(lang, "Weekly usage, last {range}", range=tr(lang, picked)) + ": " + ", ".join(
-        f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs in drawn)
-    values = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
+        f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs, _ in drawn)
+    script = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
                          "series": data}, ensure_ascii=False, separators=(",", ":"))
     return (f'<section class="graph">{head}<div class="graph-body">'
             f'<svg class="graph-scale" aria-hidden="true">{scale}</svg>'
-            f'<div class="graph-plot" tabindex="0" role="img" aria-label="{escape(label)}" data-graph="{escape(values)}">'
+            f'<div class="graph-plot" tabindex="0" role="img" aria-label="{escape(label)}" data-graph="{escape(script)}">'
             f'<svg class="graph-lines"><g class="graph-grid">{lines}</g>'
             f'<svg viewBox="0 0 {SIZE} {SIZE}" preserveAspectRatio="none" width="100%" height="100%">{"".join(paths)}</svg>'
             f'<line class="graph-cross" y1="0" y2="100%" visibility="hidden"/><g class="graph-dots">{"".join(dots)}</g></svg></div>'

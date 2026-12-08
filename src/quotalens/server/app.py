@@ -342,7 +342,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 if not isinstance(updates, list):
                     raise ValueError("updates is not a list")
                 updates = [Update.from_json(u) for u in updates]
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 raise Refused(HTTPStatus.BAD_REQUEST, f"bad updates: {e}") from None
             for update in updates:
                 if update.signed_out_at is not None:
@@ -459,7 +459,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 return
             try:
                 reading = Reading.from_json(json.loads(self._body()))
-            except ValueError as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            except (ValueError, RecursionError) as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
                 raise Refused(HTTPStatus.BAD_REQUEST, f"bad reading: {e}") from None
             try:
                 kept = store.put(reading)

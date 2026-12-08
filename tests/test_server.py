@@ -221,6 +221,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.post(good, "wrong"), 401)
         self.assertEqual(self.post({"service": "codex"}, self.token), 400)
         self.assertEqual(self.post(b"{not json", self.token), 400)
+        self.assertEqual(self.post(b"[" * 64 * 1024, self.token), 400)
         self.assertEqual(self.post(b"x" * (64 * 1024 + 1), self.token), 413)
         self.assertEqual(self.store.all(), [])
         self.assertEqual(self.post(good, self.token), 204)
@@ -390,6 +391,9 @@ class PageTest(unittest.TestCase):
         first = dataclasses.replace(r, tried_at=None)
         self.assertIn('<span class="read mono">last tried 3h 00m ago</span>', page.render([first], NOW, None, "dev"))
         self.assertIn("No windows in this reading.", page.render([Reading("codex", "home", NOW)], NOW, None, "dev"))
+        answered = page.render([dataclasses.replace(r, answered=True)], NOW, None, "dev")
+        self.assertIn("No windows in this reading.", answered)
+        self.assertIn("read 3h 00m ago · last tried 2m ago", answered)
 
     def test_the_page_says_when_no_reading_comes_in(self):
         def html(*minutes, **more):
@@ -397,9 +401,11 @@ class PageTest(unittest.TestCase):
                                 for n, m in enumerate(minutes)], NOW, None, "dev", **more)
         self.assertIn('<p class="notice">No reading has come in for 1h 06m. Check that the watcher is running.</p>', html(66, 600))
         self.assertIn("1시간 6분 동안 새로 읽은 값이 없어요.", html(66, lang="ko"))
-        for quiet in (html(65, 600), html(), html(66, interval=3600)):
+        for quiet in (html(64.9, 600), html(), html(66, interval=3600)):
             self.assertNotIn('class="notice"', quiet)
         self.assertIn('class="notice"', html(16, interval=300))
+        self.assertIn('class="notice"', html(65))
+        self.assertIn("If none comes in, check that the watcher is running and an account is signed in.", html())
         tried = Reading("codex", "home", NOW - dt.timedelta(hours=9), (Window("primary", 5),), error="down", tried_at=NOW)
         self.assertNotIn('class="notice"', page.render([tried], NOW, None, "dev"))
 
@@ -419,7 +425,7 @@ class PageTest(unittest.TestCase):
         self.assertTrue(foot(-30).endswith(line.format(1800, "30:00")))  # the watcher's clock is ahead
         self.assertTrue(foot(65, interval=300).endswith(line.format(235, "3:55")))
         self.assertIn('data-label="{time} 후 새로 읽음">28:55 후 새로 읽음</span>', foot(65, lang="ko"))
-        for none in (foot(), foot(66 * 60), foot(65, window="<div></div>")):
+        for none in (foot(), foot(65 * 60), foot(65, window="<div></div>")):
             self.assertNotIn("countdown", none)
 
     def test_claude_and_codex_get_their_own_sections(self):
