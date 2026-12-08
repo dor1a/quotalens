@@ -13,7 +13,7 @@ from importlib import resources
 from string import Template
 from zoneinfo import ZoneInfo
 
-from ..reading import SERVICES, Reading, Window, without_emails
+from ..reading import DEFAULT_INTERVAL, SERVICES, Reading, Window, without_emails
 from ..store import Key
 from .i18n import LANGS, tr
 from .tags import colors
@@ -34,7 +34,9 @@ PREFIXES = (("five_hour_", "5-hour"), ("seven_day_", "Weekly"))
 GLOBE = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/>'
          '<path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9"/>'
          "</svg>")
-
+# Loads the page again every minute (refresh.js), without scripts too.
+REFRESH = ('<noscript><meta http-equiv="refresh" content="60"></noscript>\n'
+           '<script src="/static/refresh.js" defer></script>')
 
 
 def _template(name: str) -> Template:
@@ -49,7 +51,7 @@ def _local(when: dt.datetime, zone: ZoneInfo | None) -> dt.datetime:
     return when.astimezone(zone or dt.timezone.utc)
 
 
-def _clock(when: dt.datetime, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+def clock_text(when: dt.datetime, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     """14:30 today, Nov 28 14:30 (11월 28일 14:30) on another day, in the page's zone."""
     there, today = _local(when, zone), _local(now, zone)
     if there.date() == today.date():
@@ -59,7 +61,7 @@ def _clock(when: dt.datetime, now: dt.datetime, zone: ZoneInfo | None, lang: str
     return there.strftime("%b %d %H:%M")
 
 
-def _span(delta: dt.timedelta, lang: str) -> str:
+def span_text(delta: dt.timedelta, lang: str) -> str:
     """2d 3h, 2h 05m, 12m, under a minute; in Korean 2일 3시간, 2시간 5분, 12분, 1분 미만."""
     minutes = int(delta.total_seconds() // 60)
     ko = lang == "ko"
@@ -110,16 +112,16 @@ def percent_text(used: float) -> str:
     return f"{math.ceil(used * 100) / 100:g}" if used > 100 else str(math.floor(used))
 
 
-def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+def reset_text(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     if w.resets_at is None:
-        reset = tr(lang, "reset time unknown")
-    elif w.resets_at <= now:
-        reset = tr(lang, "reset at {time}, waiting for a new reading",
-                   time=_clock(_to_minute(w.resets_at), now, zone, lang))
-    else:
-        shown = _to_minute(w.resets_at)
-        reset = tr(lang, "resets in {span} · {time}", span=_span(shown - now, lang),
-                   time=_clock(shown, now, zone, lang))
+        return tr(lang, "reset time unknown")
+    shown = _to_minute(w.resets_at)
+    if w.resets_at <= now:
+        return tr(lang, "reset at {time}, waiting for a new reading", time=clock_text(shown, now, zone, lang))
+    return tr(lang, "resets in {span} · {time}", span=span_text(shown - now, lang), time=clock_text(shown, now, zone, lang))
+
+
+def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     percent = percent_text(w.used_percent)
     width = min(math.floor(w.used_percent), 100) // 5 * 5
     return (f'<div class="win level-{_level(w.used_percent)}">'
@@ -130,7 +132,7 @@ def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> st
             f'<span class="win-used">{escape(tr(lang, "used"))}</span></span></div>'
             f'<div class="bar" role="img" aria-label="{escape(tr(lang, "{percent}% used", percent=percent))}">'
             f'<span class="w-{width}"></span></div>'
-            f'<div class="win-reset mono">{escape(reset)}</div></div>')
+            f'<div class="win-reset mono">{escape(reset_text(w, now, zone, lang))}</div></div>')
 
 
 def _passes(r: Reading, now: dt.datetime, lang: str) -> str:
@@ -141,7 +143,7 @@ def _passes(r: Reading, now: dt.datetime, lang: str) -> str:
     text = tr(lang, "1 reset pass") if r.reset_passes == 1 else tr(lang, "{count} reset passes", count=r.reset_passes)
     title = ""
     if r.reset_passes_expire_at is not None and r.reset_passes_expire_at > now:
-        title = f' title="{escape(tr(lang, "the first runs out in {span}", span=_span(r.reset_passes_expire_at - now, lang)))}"'
+        title = f' title="{escape(tr(lang, "the first runs out in {span}", span=span_text(r.reset_passes_expire_at - now, lang)))}"'
     return f'<span class="pill pill-pass"{title}>{escape(text)}</span>'
 
 
@@ -177,7 +179,7 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
                      f'{escape(tr(lang, "last read failed"))}</span>')
     if r.login_expires_at is not None and r.login_expires_at - now <= SIGN_IN_WARNING:
         ends = (tr(lang, "sign-in ended") if r.login_expires_at <= now
-                else tr(lang, "sign-in ends in {span}", span=_span(r.login_expires_at - now, lang)))
+                else tr(lang, "sign-in ends in {span}", span=span_text(r.login_expires_at - now, lang)))
         pills.append(f'<span class="pill pill-warn">{escape(ends)}</span>')
     if any(w.used_percent > 100 for w in r.windows):
         pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "over limit"))}</span>')
@@ -185,13 +187,16 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
         pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "near limit"))}</span>')
     pills.append(_passes(r, now, lang))
     windows = ("".join(_window(w, now, zone, lang) for w in r.windows)
-               or f'<div class="empty">{escape(tr(lang, "No windows in this reading."))}</div>')
-    if r.read_at - now > CLOCK_SLACK:
-        read = tr(lang, "read at {time}, ahead of this server's clock", time=_clock(r.read_at, now, zone, lang))
+               or f'<div class="empty">{escape(tr(lang, "No limits read yet." if r.never_read else "No windows in this reading."))}</div>')
+    tried = tr(lang, "last tried {span} ago", span=span_text(max(now - r.last_at, dt.timedelta()), lang))
+    if r.never_read:
+        read = tried
+    elif r.read_at - now > CLOCK_SLACK:
+        read = tr(lang, "read at {time}, ahead of this server's clock", time=clock_text(r.read_at, now, zone, lang))
     else:
-        read = tr(lang, "read {span} ago", span=_span(now - r.read_at, lang))
-    if r.error and r.tried_at is not None and r.tried_at > r.read_at:
-        read += " · " + tr(lang, "last tried {span} ago", span=_span(max(now - r.tried_at, dt.timedelta()), lang))
+        read = tr(lang, "read {span} ago", span=span_text(now - r.read_at, lang))
+    if r.error and r.last_at > r.read_at and not r.never_read:
+        read += " · " + tried
     leave = (f'<a class="button button-small" href="{escape(link("sign-out", r.service, r.account, view))}">'
              f'{escape(tr(lang, "Sign out account"))}</a>') if admin else ""
     attention = " attention" if r.error or any(w.used_percent >= NEAR for w in r.windows) else ""
@@ -202,14 +207,45 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
             f'<span class="read mono">{escape(read)}</span>{leave}</div></li>')
 
 
+def quiet_limit(interval: int) -> dt.timedelta:
+    """How long no reading at all may come in before something is wrong: two rounds and a bit."""
+    return dt.timedelta(seconds=2 * interval, minutes=5)
+
+
+def _since_last(readings: list[Reading], now: dt.datetime) -> dt.timedelta:
+    """How long ago the last account was read or tried."""
+    return max(now - max((r.last_at for r in readings), default=now), dt.timedelta())
+
+
+def _countdown(readings: list[Reading], now: dt.datetime, interval: int, lang: str) -> str:
+    """The time to the next read: the watcher rests for the interval after each round. The script
+    (refresh.js) counts on from here."""
+    since = _since_last(readings, now)
+    if not readings or since > quiet_limit(interval):
+        return ""
+    left = max(0, interval - int(since.total_seconds()))
+    label = "Next read in {time}"
+    return (f'<span class="countdown" data-left="{left}" data-label="{escape(tr(lang, label))}">'
+            f'{escape(tr(lang, label, time=f"{left // 60}:{left % 60:02d}"))}</span>')
+
+
+def _quiet(readings: list[Reading], now: dt.datetime, interval: int, lang: str) -> str:
+    """The line above the tiles when no account was read or tried for that long."""
+    quiet = _since_last(readings, now)
+    if quiet <= quiet_limit(interval):
+        return ""
+    text = tr(lang, "No reading has come in for {span}. Check that the watcher is running.", span=span_text(quiet, lang))
+    return f'<p class="notice">{escape(text)}</p>'
+
+
 def _summary(readings: list[Reading], now: dt.datetime, lang: str) -> str:
     near = sum(1 for r in readings if any(w.used_percent >= NEAR for w in r.windows))
     failed = sum(1 for r in readings if r.error)
     signing = sum(1 for r in readings
                   if r.login_expires_at is not None and r.login_expires_at - now <= SIGN_IN_WARNING)
-    tiles = [(len(readings), "Accounts", tr(lang, "with a reading"), ""),
+    tiles = [(len(readings), "Accounts", tr(lang, "on this page"), ""),
              (near, "Near a limit", tr(lang, "a window at {near}% or more", near=NEAR), " tile-danger" if near else ""),
-             (failed, "Last read failed", tr(lang, "showing the reading before"), " tile-danger" if failed else ""),
+             (failed, "Last read failed", tr(lang, "the last good numbers stay"), " tile-danger" if failed else ""),
              (signing, "Sign-in ending", tr(lang, "within 3 days"), " tile-warn" if signing else "")]
     known = [r.reset_passes for r in readings if r.reset_passes is not None]
     if known:
@@ -263,16 +299,18 @@ def _initial(user: str) -> str:
 
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
            user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "",
-           tags: dict[Key, str] | None = None, powered_by: bool = True, view: str = "") -> str:
+           tags: dict[Key, str] | None = None, powered_by: bool = True, view: str = "",
+           interval: int = DEFAULT_INTERVAL) -> str:
     """The whole page for these readings at `now`, in `lang`, with the graph (graph.py) under the
     tiles, the accounts' tags, the signed-in user when sign-in is on, the account buttons for an
     admin, and a window (window.py) over it. `powered_by` puts the name, the version and the
-    source link at the foot, and `view` is what is picked on the graph. The page loads itself again every minute, but not under a window,
-    which that would close."""
+    source link at the foot, `view` is what is picked on the graph, and `interval` is how often
+    the watcher reads. The page loads itself again every minute, but not under a window, which that
+    would close."""
     styles = colors((tags or {}).values())
     colored = {key: (text, styles[text]) for key, text in (tags or {}).items()}
     if readings:
-        body = _summary(readings, now, lang) + graph + "".join(_section(s, readings, colored, now, zone, lang, admin, view) for s in SERVICES)
+        body = _quiet(readings, now, interval, lang) + _summary(readings, now, lang) + graph + "".join(_section(s, readings, colored, now, zone, lang, admin, view) for s in SERVICES)
     else:
         body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
                 f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p></div>')
@@ -281,7 +319,8 @@ def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, ver
                f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'
                f'{add}<a class="button" href="/logout">{escape(tr(lang, "Sign out"))}</a></div>') if user else ""
     return _PAGE.substitute(
-        refresh="" if window else '<meta http-equiv="refresh" content="60">', inert=" inert" if window else "",
+        countdown="" if window else _countdown(readings, now, interval, lang),
+        refresh="" if window else REFRESH, inert=" inert" if window else "",
         window=window, body=body, lang=lang, account=account, language=_language_toggle(lang, view),
         colophon=_COLOPHON.substitute(version=escape(version)) if powered_by else "",
         zone=escape(tr(lang, "All times in {zone}", zone=str(zone) if zone else "UTC")),

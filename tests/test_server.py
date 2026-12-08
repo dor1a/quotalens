@@ -1,3 +1,4 @@
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -212,6 +213,7 @@ class ServerTest(unittest.TestCase):
         self.assertIn("data-graph=", self.get("/?range=30d")[2])
         self.assertIn("Nothing to draw yet", self.get("/?range=24h")[2])
         self.assertIn("data-graph", self.get("/static/graph.js")[2])
+        self.assertIn("location.reload()", self.get("/static/refresh.js")[2])
 
     def test_posts_without_the_token_or_with_a_bad_body_are_refused(self):
         good = Reading("codex", "home", NOW, (Window("primary", 5),)).to_json()
@@ -378,6 +380,47 @@ class PageTest(unittest.TestCase):
                     tried_at=NOW - dt.timedelta(minutes=2))
         self.assertIn("read 1h 00m ago · last tried 2m ago", page.render([r], NOW, None, "dev"))
         self.assertIn("1시간 0분 전에 읽음 · 마지막 시도 2분 전", page.render([r], NOW, None, "dev", lang="ko"))
+
+    def test_an_account_never_read_says_so(self):
+        r = Reading("codex", "home", NOW - dt.timedelta(hours=3), error="not signed in", tried_at=NOW - dt.timedelta(minutes=2))
+        html = page.render([r], NOW, None, "dev")
+        self.assertIn("No limits read yet.", html)
+        self.assertIn('<span class="read mono">last tried 2m ago</span>', html)
+        self.assertIn("아직 한도를 읽지 못했어요.", page.render([r], NOW, None, "dev", lang="ko"))
+        first = dataclasses.replace(r, tried_at=None)
+        self.assertIn('<span class="read mono">last tried 3h 00m ago</span>', page.render([first], NOW, None, "dev"))
+        self.assertIn("No windows in this reading.", page.render([Reading("codex", "home", NOW)], NOW, None, "dev"))
+
+    def test_the_page_says_when_no_reading_comes_in(self):
+        def html(*minutes, **more):
+            return page.render([Reading("codex", f"a{n}", NOW - dt.timedelta(minutes=m), (Window("primary", 5),))
+                                for n, m in enumerate(minutes)], NOW, None, "dev", **more)
+        self.assertIn('<p class="notice">No reading has come in for 1h 06m. Check that the watcher is running.</p>', html(66, 600))
+        self.assertIn("1시간 6분 동안 새로 읽은 값이 없어요.", html(66, lang="ko"))
+        for quiet in (html(65, 600), html(), html(66, interval=3600)):
+            self.assertNotIn('class="notice"', quiet)
+        self.assertIn('class="notice"', html(16, interval=300))
+        tried = Reading("codex", "home", NOW - dt.timedelta(hours=9), (Window("primary", 5),), error="down", tried_at=NOW)
+        self.assertNotIn('class="notice"', page.render([tried], NOW, None, "dev"))
+
+    def test_the_page_loads_itself_again_but_not_under_a_window(self):
+        html = page.render([], NOW, None, "dev")
+        self.assertIn('<noscript><meta http-equiv="refresh" content="60"></noscript>', html)
+        self.assertIn('<script src="/static/refresh.js" defer></script>', html)
+        self.assertNotIn("refresh", page.render([], NOW, None, "dev", window="<div></div>"))
+
+    def test_the_foot_counts_down_to_the_next_read(self):
+        def foot(*seconds, **more):
+            readings = [Reading("codex", f"a{n}", NOW - dt.timedelta(seconds=s)) for n, s in enumerate(seconds)]
+            return page.render(readings, NOW, None, "dev", **more).partition('<span class="zone">')[2].partition("</footer>")[0]
+        line = '<span class="countdown" data-left="{}" data-label="Next read in {{time}}">Next read in {}</span>'
+        self.assertTrue(foot(65, 180).endswith(line.format(1735, "28:55")))
+        self.assertTrue(foot(1801).endswith(line.format(0, "0:00")))
+        self.assertTrue(foot(-30).endswith(line.format(1800, "30:00")))  # the watcher's clock is ahead
+        self.assertTrue(foot(65, interval=300).endswith(line.format(235, "3:55")))
+        self.assertIn('data-label="{time} 후 새로 읽음">28:55 후 새로 읽음</span>', foot(65, lang="ko"))
+        for none in (foot(), foot(66 * 60), foot(65, window="<div></div>")):
+            self.assertNotIn("countdown", none)
 
     def test_claude_and_codex_get_their_own_sections(self):
         html = page.render([Reading("codex", "home", NOW), Reading("claude", "work", NOW)], NOW, None, "dev")

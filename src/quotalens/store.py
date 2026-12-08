@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .files import replace_file, set_aside
 from .history import History
-from .reading import Reading
+from .reading import MAX_FAILURES, Reading
 
 log = logging.getLogger(__name__)
 FORMAT = 1
@@ -30,11 +30,6 @@ def clean_tag(text: str) -> str:
     joiner that makes one emoji of several."""
     words = " ".join(unicodedata.normalize("NFC", text).split())
     return "".join(c for c in words if c.isprintable() or c == JOINER)[:MAX_TAG].strip(" " + JOINER)
-
-
-def _last(reading: Reading) -> dt.datetime:
-    """When the account was last read or tried."""
-    return max(reading.read_at, reading.tried_at or reading.read_at)
 
 
 class Store:
@@ -75,24 +70,33 @@ class Store:
         whether it was kept. A failed read that brings no numbers keeps the numbers and the time
         of the reading before, takes its error and remembers when it was tried, so the page shows
         the last good numbers and a late good reading cannot clear a newer failure. A reading
-        that does not say the account's email keeps the one before. Raises OSError when the
-        file cannot be written; nothing changes then."""
+        that does not say the account's email keeps the one before, and one that says another
+        keeps nothing. Raises OSError when the file cannot be written; nothing changes then."""
         with self._lock:
             current, sent = self._readings.get(reading.key), reading
-            if current is not None and reading.read_at < _last(current):
+            if current is not None and reading.read_at < current.last_at:
                 return False
             if reading.key in self._removed and reading.read_at <= self._removed[reading.key]:
                 return False
-            failed = reading.error and not reading.windows and reading.reset_passes is None
-            if failed and current is not None:
+            # Another account signed in under this name: nothing of the old one is its own.
+            other = current is not None and bool(current.email and sent.email) and sent.email != current.email
+            if other:
+                current = None
+            failures = 0
+            if sent.never_read:  # it brings no numbers
+                # A failure kept before 0.1.0 was not counted.
+                before = 0 if current is None else max(current.failures, int(bool(current.error)))
+                failures = min(before + 1, MAX_FAILURES)
+            if failures and current is not None:
                 reading = dataclasses.replace(current, error=reading.error, tried_at=reading.read_at,
-                                              email=reading.email or current.email)
-            elif not reading.email and current is not None and current.email:
-                reading = dataclasses.replace(reading, email=current.email)
+                                              email=reading.email or current.email, failures=failures)
+            else:
+                reading = dataclasses.replace(reading, email=reading.email or (current.email if current is not None else ""),
+                                              failures=failures)
             tags = self._tags
-            # Another account signed in under this name. The old one's history goes before the
-            # reading is saved: a crash in between must not leave it under the new account.
-            if current is not None and current.email and sent.email and sent.email != current.email:
+            # The old account's history goes before the reading is saved: a crash in between must not
+            # leave it under the new one.
+            if other:
                 self.history.forget(sent.key)
                 tags = {k: t for k, t in tags.items() if k != sent.key}
             self._save({**self._readings, reading.key: reading}, tags)
@@ -105,9 +109,9 @@ class Store:
         kept either. Raises OSError when the file cannot be written; nothing changes then."""
         with self._lock:
             current = self._readings.get(key)
-            if current is None or _last(current) <= at:
+            if current is None or current.last_at <= at:
                 self.history.forget(key)
-            if current is not None and _last(current) <= at:
+            if current is not None and current.last_at <= at:
                 self._save({k: r for k, r in self._readings.items() if k != key},
                            {k: t for k, t in self._tags.items() if k != key})
             self._removed[key] = max(at, self._removed.get(key, at))

@@ -180,7 +180,8 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
                     for run in runs)
         paths.append(f'<path class="{color}" d="{d}"/>')
         dots.append(f'<circle class="{color}" cx="{x(last[0]):.2%}" cy="{y(last[1]):.2%}" r="4"/>')
-        data.append({"name": name, "service": service_name, "color": color,
+        # The runs go along because thinned values can lie further apart than a gap.
+        data.append({"name": name, "service": service_name, "color": color, "runs": [[run[0][0], run[-1][0]] for run in runs],
                      "values": [[at, percent_text(p)] for run in runs for at, p in run]})
     order = _tabs(tr(lang, "Order of the list"), [(tr(lang, text), _link(by, picked, service, accounts), by == (sort if sort == USAGE else ""))
                                                   for text, by in (("By name", ""), ("By usage", USAGE))]) if len(listed) > 1 else ""

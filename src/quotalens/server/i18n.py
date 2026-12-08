@@ -1,4 +1,4 @@
-"""The page's words: English by default, Korean on request. The language is a cookie set from
+"""The words of the page and of the alerts: English by default, Korean on request. The language is a cookie set from
 the globe menu at the top right; nothing reads the browser's Accept-Language."""
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ COOKIE_AGE = 365 * 24 * 3600
 
 KO = {
     "All times in {zone}": "모든 시각은 {zone} 기준",
+    "Next read in {time}": "{time} 후 새로 읽음",
     "Sign out": "로그아웃",
     "Add account": "계정 추가",
     "Add an account": "계정 추가",
@@ -57,12 +58,14 @@ KO = {
     "The watcher does not answer. Check that it is running.": "watcher가 응답하지 않아요. 실행 중인지 확인해 주세요.",
     "Switch to light": "밝은 화면으로",
     "Switch to dark": "어두운 화면으로",
+    "No reading has come in for {span}. Check that the watcher is running.":
+        "{span} 동안 새로 읽은 값이 없어요. watcher가 실행 중인지 확인해 주세요.",
     "Accounts": "계정",
-    "with a reading": "읽은 값이 있는 계정",
+    "on this page": "이 페이지에 있는 계정",
     "Near a limit": "한도에 가까움",
     "a window at {near}% or more": "한 창이라도 {near}% 이상",
     "Last read failed": "마지막 읽기 실패",
-    "showing the reading before": "그 전에 읽은 값을 보여 줘요",
+    "the last good numbers stay": "마지막으로 읽은 값을 그대로 보여 줘요",
     "Sign-in ending": "로그인 만료 임박",
     "within 3 days": "3일 안",
     "Reset passes": "리셋권",
@@ -88,6 +91,7 @@ KO = {
     "Limit windows": "한도 창",
     "Status": "상태",
     "No windows in this reading.": "이 읽기에는 창이 없어요.",
+    "No limits read yet.": "아직 한도를 읽지 못했어요.",
     "{percent}% used": "{percent}% 사용",
     "used": "사용",
     "reset time unknown": "리셋 시각 모름",
@@ -105,6 +109,20 @@ KO = {
     "read at {time}, ahead of this server's clock": "{time}에 읽음, 이 서버 시계보다 앞섬",
     "read {span} ago": "{span} 전에 읽음",
     "last tried {span} ago": "마지막 시도 {span} 전",
+    "No readings coming in": "읽은 값이 안 들어옴",
+    "Readings coming in again": "읽은 값이 다시 들어옴",
+    "The watcher sends readings again.": "watcher가 읽은 값을 다시 보내고 있어요.",
+    "Limit reached": "한도 도달",
+    "Limit reset": "한도 리셋됨",
+    "Sign-in ended": "로그인 만료됨",
+    "Cannot be read": "읽지 못하는 계정",
+    "Read again": "다시 읽히는 계정",
+    "not read yet": "아직 못 읽음",
+    "not read for {span}": "{span} 동안 못 읽음",
+    "and {count} more": "그 밖에 {count}개",
+    "Open the page": "페이지 열기",
+    "Test message": "시험 메시지",
+    "Alerts from quotalens come here.": "quotalens 알림이 여기로 와요.",
     "5-hour": "5시간",
     "Daily": "일간",
     "Weekly": "주간",

@@ -23,6 +23,7 @@
 - Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
 - Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list, which goes by name or by usage. The history starts with the first reading and is kept for a year.
 - Shows how many limit reset passes an account has left, when the service reports them.
+- Sends [alerts](#alerts) to Discord and Microsoft Teams when a window is nearly full, full or reset, a sign-in is about to end or an account cannot be read.
 - Adds accounts, tags them and signs them out from the page, for people in an admin group.
 - Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page, each in its own container.
 
@@ -97,6 +98,33 @@ The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs
 | `QUOTALENS_SESSION_HOURS` | How long a sign-in lasts, 12 by default. Sessions are kept in memory, so a restart signs everyone out |
 
 `deploy/compose/compose.sso.yaml` runs the page against a local Keycloak with test users for trying this out: `alice` is an admin, `carol` can only look and `bob` is refused. Each one's password is the name.
+
+## Alerts
+
+Off until a webhook is set. The server looks every 5 minutes, puts all that is new in one message and sends it to each webhook.
+
+| Variable | |
+| -- | -- |
+| `QUOTALENS_DISCORD_WEBHOOK_URL` | A Discord webhook, from the channel's settings under Integrations |
+| `QUOTALENS_TEAMS_WEBHOOK_URL` | A Microsoft Teams webhook, from a flow in the Workflows app that posts to a channel when a webhook request comes in |
+| `QUOTALENS_ALERT_LANG` | `en` (default) or `ko` |
+| `QUOTALENS_PUBLIC_URL` | The page's address. Messages link to it when it is set |
+
+| Alert | When |
+| -- | -- |
+| Near a limit, Limit reached | A window gets to 90%, and to 100%. Once each until it resets, and only the second when it goes straight there |
+| Limit reset | A window that was told about has room again |
+| Sign-in ending, Sign-in ended | 3 days before a Claude sign-in ends, and when it has |
+| Cannot be read, Read again | The second try in a row has failed, and the first that works after that |
+| No readings coming in, Readings coming in again | No account was read or tried for two intervals and 5 minutes. The page says so too |
+
+The first message also has what was already so when the webhook was set. What each webhook was told is kept next to the readings, so a restart repeats nothing. When a message does not go through, the next one has whatever of it still holds. A message that gets too long lists as many accounts as fit and says how many more there are. A webhook's address is enough to post to it, so treat it like a password; the server does not log it.
+
+To send a test message, in `deploy/compose`:
+
+```sh
+docker compose run --rm server test-alerts
+```
 
 ## The foot of the page
 

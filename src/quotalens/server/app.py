@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
 STATIC = {"style.css": "text/css; charset=utf-8", "mode.js": "text/javascript; charset=utf-8",
           "window.js": "text/javascript; charset=utf-8", "graph.js": "text/javascript; charset=utf-8",
-          "scroll.js": "text/javascript; charset=utf-8", "logo.svg": "image/svg+xml"}
+          "scroll.js": "text/javascript; charset=utf-8", "refresh.js": "text/javascript; charset=utf-8",
+          "logo.svg": "image/svg+xml"}
 MAX_FIELDS = 1000  # of a form or a query; the tag window has one for every account checked
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -233,7 +234,8 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             drawn = graph.render(store.history, readings, at, config.timezone, lang, fields.get("range", ""), fields.get("show", ""),
                                  fields.get("sort", ""))
             html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
-                               lang, session is not None and session.admin, window, drawn, store.tags(), config.powered_by, self._view())
+                               lang, session is not None and session.admin, window, drawn, store.tags(), config.powered_by, self._view(),
+                               config.interval)
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
         def _query(self) -> dict[str, str]:

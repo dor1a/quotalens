@@ -230,6 +230,12 @@ class GraphTest(unittest.TestCase):
             self.add(HOME, ago=ago)
         self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', self.render().partition("graph-plot")[2])[1].count("M"), 1)
 
+    def test_the_script_knows_where_nothing_was_read(self):
+        for hours in (40, 39.5, 39, 10, 9.5):
+            self.add(WORK, hours, 10)
+        at = int(NOW.timestamp())
+        self.assertEqual(self.data(self.render())["series"][0]["runs"], [[at - 40 * 3600, at - 39 * 3600], [at - 10 * 3600, at - 34200]])
+
     def test_three_months_show_a_gap_of_half_a_day(self):
         for half_hours in range(90 * 48 - 1, -1, -1):
             if not 1000 <= half_hours < 1024:

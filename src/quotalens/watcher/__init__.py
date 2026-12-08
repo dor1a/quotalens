@@ -19,13 +19,10 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from .. import __version__
-from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, MAX_ERROR, SERVICES, Reading
+from ..reading import ACCOUNT_NAME, ACCOUNT_RULE, MAX_ERROR, SERVICES, Reading, parse_interval
 from . import claude, codex
 
 log = logging.getLogger(__name__)
-DEFAULT_INTERVAL = 1800  # PLAN P2
-MIN_INTERVAL = 300
-MAX_INTERVAL = 24 * 60 * 60
 ACCOUNTS_DIR = "/accounts"  # one directory per account under <service>/<name>, each its own sign-in
 # The file each tool keeps its sign-in in, inside the account's directory: Claude Code's on Linux,
 # and Codex's with its default store (cli_auth_credentials_store = "file").
@@ -63,10 +60,7 @@ class Config:
         token = env.get("QUOTALENS_TOKEN") or ""
         if not token:
             raise ValueError("QUOTALENS_TOKEN is not set")
-        raw = env.get("QUOTALENS_INTERVAL") or str(DEFAULT_INTERVAL)
-        if not raw.isascii() or not raw.isdigit() or not MIN_INTERVAL <= int(raw) <= MAX_INTERVAL:
-            raise ValueError(f"QUOTALENS_INTERVAL needs {MIN_INTERVAL} to {MAX_INTERVAL} seconds, got {raw!r}")
-        return cls(server, token, int(raw), parse_accounts(env.get("QUOTALENS_ACCOUNTS") or ""),
+        return cls(server, token, parse_interval(env.get("QUOTALENS_INTERVAL")), parse_accounts(env.get("QUOTALENS_ACCOUNTS") or ""),
                    env.get("QUOTALENS_ACCOUNTS_DIR") or ACCOUNTS_DIR, env.get("QUOTALENS_CODEX") or "codex",
                    env.get("QUOTALENS_CLAUDE") or "claude")
 

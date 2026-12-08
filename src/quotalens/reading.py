@@ -13,7 +13,13 @@ WINDOW_NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
 MAX_WINDOWS = 16
 MAX_ERROR = 300
 MAX_RESET_PASSES = 1000
+MAX_FAILURES = 1_000_000
 MAX_USED_PERCENT = 1000  # Codex documents that a window's share can go past 100
+# Seconds between two reads of one account (PLAN P2). The server goes by it too, to tell when
+# readings stop coming in.
+DEFAULT_INTERVAL = 1800
+MIN_INTERVAL = 300
+MAX_INTERVAL = 24 * 60 * 60
 # Far enough from datetime's own limits that any time zone can show a time in range.
 EARLIEST = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
 LATEST = dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc)
@@ -30,6 +36,14 @@ EMAILISH = re.compile(r"(?<![^\s@])[^\s@]+@[^\s@]+")
 def without_emails(text: str) -> str:
     """Text from a CLI with anything shaped like an address cut out, for logs and the page."""
     return EMAILISH.sub("[email]", text)
+
+
+def parse_interval(text: str | None) -> int:
+    """QUOTALENS_INTERVAL in seconds. Raises ValueError for anything out of range."""
+    raw = text or str(DEFAULT_INTERVAL)
+    if not raw.isascii() or not raw.isdigit() or not MIN_INTERVAL <= int(raw) <= MAX_INTERVAL:
+        raise ValueError(f"QUOTALENS_INTERVAL needs {MIN_INTERVAL} to {MAX_INTERVAL} seconds, got {raw!r}")
+    return int(raw)
 
 
 def is_email(value: object) -> bool:
@@ -118,7 +132,8 @@ class Reading:
     windows of the last good one kept. `reset_passes` is how many limit resets the account
     can still use (Codex's rate limit reset credits), None when the service does not say;
     `reset_passes_expire_at` is when the first of them runs out. `tried_at` is when a read last
-    failed after this one, so the server can tell the latest attempt from the last good data.
+    failed after this one, so the server can tell the latest attempt from the last good data, and
+    `failures` how many reads in a row have failed; the server counts them.
     `email` is the address the account is signed in with, empty when the service did not say."""
 
     service: str
@@ -131,6 +146,7 @@ class Reading:
     reset_passes_expire_at: dt.datetime | None = None
     tried_at: dt.datetime | None = None
     email: str = ""
+    failures: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.service, str) or self.service not in SERVICES:
@@ -160,17 +176,29 @@ class Reading:
             raise ValueError("error is not valid text") from None
         if self.email != "" and not is_email(self.email):
             raise ValueError("email is not an address")
+        if isinstance(self.failures, bool) or not isinstance(self.failures, int) or not 0 <= self.failures <= MAX_FAILURES:
+            raise ValueError(f"failures needs 0 to {MAX_FAILURES}: {self.failures!r}")
 
     @property
     def key(self) -> tuple[str, str]:
         return self.service, self.account
+
+    @property
+    def last_at(self) -> dt.datetime:
+        """When the account was last read or tried."""
+        return max(self.read_at, self.tried_at or self.read_at)
+
+    @property
+    def never_read(self) -> bool:
+        """Whether every read so far has failed; `read_at` is then the first try."""
+        return bool(self.error) and not self.windows and self.reset_passes is None
 
     def to_json(self) -> dict:
         return {"service": self.service, "account": self.account, "read_at": time_text(self.read_at),
                 "windows": [w.to_json() for w in self.windows], "error": self.error,
                 "login_expires_at": time_text(self.login_expires_at), "reset_passes": self.reset_passes,
                 "reset_passes_expire_at": time_text(self.reset_passes_expire_at), "tried_at": time_text(self.tried_at),
-                "email": self.email}
+                "email": self.email, "failures": self.failures}
 
     @classmethod
     def from_json(cls, data: object) -> Reading:
@@ -188,6 +216,6 @@ class Reading:
                        tuple(Window.from_json(w) for w in windows), data.get("error", ""),
                        parse_time(data.get("login_expires_at")), data.get("reset_passes"),
                        parse_time(data.get("reset_passes_expire_at")), parse_time(data.get("tried_at")),
-                       data.get("email", ""))
+                       data.get("email", ""), data.get("failures", 0))
         except KeyError as e:
             raise ValueError(f"missing field: {e.args[0]}") from None

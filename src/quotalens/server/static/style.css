@@ -117,6 +117,9 @@ main { max-width: 1440px; margin: 0 auto; padding: 16px 20px; }
 .section-count { color: var(--ink-3); font-size: 12.5px; font-weight: 600; }
 .empty-row { padding: 14px 16px; color: var(--ink-3); }
 
+/* No reading has come in for too long. */
+.notice { margin: 0 0 16px; padding: 12px 16px; border-radius: 10px; color: var(--danger); background: var(--danger-bg); font-weight: 600; }
+
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .tile-num { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -283,14 +286,15 @@ a.tag:focus-visible, .tag-add:focus-visible { outline: 2px solid var(--ink); out
 .empty-state h2 { margin: 0 0 6px; font-size: 18px; }
 .empty-state p { margin: 0; color: var(--ink-2); }
 
-/* The foot in the middle, as noroshi's: the version, then the time zone on the line below. The room
-   under it keeps the last account clear of the two round buttons, which a wide page has beside it. */
+/* The foot in the middle, as noroshi's: the version, the time zone and the time to the next read, one
+   below the other. The room under it keeps the last account clear of the two round buttons, which a wide page has beside it. */
 .foot {
   display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
   max-width: 1440px; margin: 0 auto; padding: 0 20px calc(80px + env(safe-area-inset-bottom, 0px)); color: var(--ink-3); font-size: 12px;
 }
 @media (min-width: 1560px) { .foot { padding-bottom: 24px; } }
 .foot .mono { font-size: inherit; }
+.countdown { font-variant-numeric: tabular-nums; }
 .colophon { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .colophon a { display: inline-flex; color: inherit; }
 .colophon a:hover { color: var(--ink-2); }

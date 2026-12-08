@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 import urllib.parse
 import zoneinfo
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
+
+from ..reading import DEFAULT_INTERVAL, parse_interval
+from .i18n import DEFAULT, LANGS
 
 log = logging.getLogger(__name__)
 MAX_SESSION_HOURS = 168
@@ -30,6 +33,12 @@ class Config:
     # Any one of these also lets a person add accounts and sign them out; empty lets nobody.
     oidc_admin_groups: tuple[str, ...] = ()
     powered_by: bool = True  # the name, the version and the source link at the foot of the page
+    interval: int = DEFAULT_INTERVAL  # how often the watcher reads each account, in seconds
+    # Alerts (alerts.py) go to each webhook that is set. Its address is all it takes to post there,
+    # so it is kept out of logs and errors.
+    discord_webhook: str = field(default="", repr=False)
+    teams_webhook: str = field(default="", repr=False)
+    alert_lang: str = DEFAULT
 
     @property
     def sign_in(self) -> bool:
@@ -49,7 +58,7 @@ class Config:
         powered_by = (env.get("QUOTALENS_POWERED_BY") or "true").strip().lower()
         if powered_by not in ("true", "false"):
             raise ValueError(f"QUOTALENS_POWERED_BY needs true or false, got {env.get('QUOTALENS_POWERED_BY')!r}")
-        issuer =(env.get("QUOTALENS_OIDC_ISSUER") or "").strip()
+        issuer = (env.get("QUOTALENS_OIDC_ISSUER") or "").strip()
         discovery = (env.get("QUOTALENS_OIDC_DISCOVERY_URL") or "").strip()
         client_id = (env.get("QUOTALENS_OIDC_CLIENT_ID") or "").strip()
         public_url = (env.get("QUOTALENS_PUBLIC_URL") or "").strip().rstrip("/")
@@ -76,10 +85,20 @@ class Config:
             if client_id or groups or admin_groups:
                 log.warning("QUOTALENS_OIDC_ISSUER is not set: sign-in is off and the page is open")
             hours = "12"  # unused without sign-in
+        webhooks = {name: (env.get(name) or "").strip() for name in ("QUOTALENS_DISCORD_WEBHOOK_URL", "QUOTALENS_TEAMS_WEBHOOK_URL")}
+        for name, url in webhooks.items():
+            if url and not (_web_url(url) and url.isascii() and url.isprintable() and " " not in url):
+                raise ValueError(f"{name} needs an http or https address")  # without the value, see above
+        alert_lang = (env.get("QUOTALENS_ALERT_LANG") or DEFAULT).strip().lower()
+        if alert_lang not in dict(LANGS):
+            raise ValueError(f"QUOTALENS_ALERT_LANG needs {' or '.join(dict(LANGS))}, got {env.get('QUOTALENS_ALERT_LANG')!r}")
+        if any(webhooks.values()) and public_url and not _web_url(public_url):
+            log.warning("QUOTALENS_PUBLIC_URL is not an http or https address: alerts carry no link to the page")
+            public_url = ""
         return cls(host or "0.0.0.0", int(port), env.get("QUOTALENS_DATA") or "/data/readings.json",
                    env.get("QUOTALENS_TOKEN") or "", zone, issuer, discovery, client_id,
                    env.get("QUOTALENS_OIDC_CLIENT_SECRET") or "", groups, public_url, int(hours), admin_groups,
-                   powered_by == "true")
+                   powered_by == "true", parse_interval(env.get("QUOTALENS_INTERVAL")), *webhooks.values(), alert_lang)
 
 
 def _names(value: str | None) -> tuple[str, ...]:

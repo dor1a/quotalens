@@ -76,10 +76,21 @@
       var left = place > 0.5 ? x - tip.offsetWidth - 12 : x + 12;
       tip.style.left = Math.max(0, Math.min(left, width - tip.offsetWidth)) + "px";
     }
+    // Whether a line is drawn at this time or close to it: half of a gap between lines stays empty.
+    function drawn(time) {
+      var before = -Infinity, after = Infinity;
+      graph.series.forEach(function (s) {
+        s.runs.forEach(function (run) {
+          if (run[0] <= time) before = Math.max(before, Math.min(run[1], time));
+          if (run[1] >= time) after = Math.min(after, Math.max(run[0], time));
+        });
+      });
+      return Math.min(time - before, after - time) <= Math.min(graph.near, (after - before) / 4);
+    }
     function follow(event) {
       var box = plot.getBoundingClientRect();
       var time = graph.start + (event.clientX - box.left) / box.width * (graph.end - graph.start);
-      show(nearest(times, time, function (t) { return t; }));
+      if (drawn(time)) show(nearest(times, time, function (t) { return t; })); else hide();
     }
     plot.addEventListener("pointermove", follow);
     plot.addEventListener("pointerdown", follow);

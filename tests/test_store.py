@@ -41,10 +41,30 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((store.all()[0].email, store.all()[0].error), ("dev@example.com", "not signed in"))
         store.put(Reading("claude", "work", later[3], (Window("five_hour", 5),), email="new@example.com"))
         self.assertEqual(Store(self.path).all()[0].email, "new@example.com")
-        # A failed read that does say an email keeps the numbers before and takes the email.
-        store.put(Reading("claude", "work", later[3] + dt.timedelta(minutes=1), error="boom", email="other@example.com"))
+        # A failed read that says the same email keeps the numbers before; one that says another does
+        # not, since they are the other account's.
+        failed = [later[3] + dt.timedelta(minutes=n) for n in (1, 2)]
+        store.put(Reading("claude", "work", failed[0], error="boom", email="new@example.com"))
         kept = Store(self.path).all()[0]
-        self.assertEqual((kept.email, kept.error, kept.windows[0].used_percent), ("other@example.com", "boom", 5))
+        self.assertEqual((kept.read_at, kept.tried_at, kept.error, kept.windows[0].used_percent), (later[3], failed[0], "boom", 5))
+        store.put(Reading("claude", "work", failed[1], error="boom", email="other@example.com"))
+        self.assertEqual(Store(self.path).all(), [Reading("claude", "work", failed[1], error="boom", email="other@example.com", failures=1)])
+
+    def test_failures_in_a_row_are_counted(self):
+        def put(minute, **more):
+            store.put(Reading("codex", "home", NOW + dt.timedelta(minutes=minute), failures=7, **more))
+            return store.all()[0].failures
+        store = Store(self.path)
+        self.assertEqual([put(0, error="x"), put(1, error="x"), put(2, windows=(Window("primary", 1),), email="a@example.com"),
+                          put(3, error="x"), put(4, error="x", email="a@example.com")], [1, 2, 0, 1, 2])
+        store = Store(self.path)
+        self.assertEqual([put(5, error="x"), put(6, error="x", email="b@example.com")], [3, 1])
+        # A file from before they were counted.
+        data = json.loads(self.path.read_text())
+        del data["readings"][0]["failures"]
+        self.path.write_text(json.dumps(data))
+        store = Store(self.path)
+        self.assertEqual(put(7, error="x"), 2)
 
     def test_tags(self):
         work, home = ("claude", "work"), ("codex", "home")
