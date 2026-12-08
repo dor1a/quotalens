@@ -13,9 +13,11 @@
   try {
     var left = (sessionStorage.getItem(KEY) || "").split(" ").map(Number);
     if (Date.now() - left[0] >= AGE) return;
-    if (list) list.scrollTop = left[2] || 0;
-    // The browser itself puts the page back after a reload and a step back.
     var entry = performance.getEntriesByType("navigation")[0];
-    if (!entry || entry.type === "navigate") window.scrollTo(0, left[1]);
+    var type = entry ? entry.type : "navigate";
+    // After a step back or forward, what was kept is from the page just left, not from this one.
+    if (list && type !== "back_forward") list.scrollTop = left[2] || 0;
+    // The browser itself puts the page back after a reload and a step back.
+    if (type === "navigate") window.scrollTo(0, left[1]);
   } catch (e) { /* stays at the top */ }
 })();
