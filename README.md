@@ -6,12 +6,17 @@
 
 **Shows how much of each Claude and Codex subscription's usage limits is left, and when each limit resets, for several accounts on one page**
 
+[![build](https://github.com/dor1a/quotalens/actions/workflows/build.yml/badge.svg)](https://github.com/dor1a/quotalens/actions/workflows/build.yml)
+[![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](Dockerfile)
+[![image](https://img.shields.io/badge/image-ghcr.io%2Fdor1a%2Fquotalens-2496ED?logo=docker&logoColor=white)](https://github.com/dor1a/quotalens/pkgs/container/quotalens)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 </div>
 
 > [!NOTE]
-> Work in progress. Both readers, the server and the page are built. A release candidate now runs for a week before the first release. [The plan](docs/PLAN.md) has the design decisions so far and the open questions.
+> 0.1.0 is the first release. [The plan](docs/PLAN.md) has the requirements, the design decisions behind them and the questions still open.
 
-## What it will do
+## What it does
 
 - Reads the usage limits of each signed-in account: the share of each window used (five-hour, weekly, per model) and when it resets.
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
@@ -19,7 +24,24 @@
 - Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list, which goes by name or by usage. The history starts with the first reading and is kept for a year.
 - Shows how many limit reset passes an account has left, when the service reports them.
 - Adds accounts, tags them and signs them out from the page, for people in an admin group.
-- Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page. Both start with Docker Compose on one machine first.
+- Runs as a `watcher` that reads the accounts and a `server` that stores the readings and serves the page, each in its own container.
+
+## Run
+
+```sh
+git clone https://github.com/dor1a/quotalens.git
+cd quotalens/deploy/compose
+cp .env.example .env
+```
+
+In `.env`, set `QUOTALENS_TAG` to `0.1.0` and `QUOTALENS_TOKEN` to a long random string, such as the output of `openssl rand -hex 32`. The watcher sends its readings with that token and does not start without it. Then:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The page is on `http://127.0.0.1:9990`, for this machine only, and stays empty until an account is [signed in](#signing-accounts-in). Set up [sign-in to the page](#signing-in-to-the-page) before opening it to others. To build the images from the checkout instead, leave `QUOTALENS_TAG` at `dev` and run `docker compose up -d --build`.
 
 ## How it reads the limits
 

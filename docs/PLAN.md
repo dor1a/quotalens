@@ -1,6 +1,6 @@
 # Plan
 
-Draft. Nothing is built yet. Each item below is marked as decided, proposed or open. Proposed items are the starting point for development and can still change.
+Every milestone below is built, and 0.1.0 is the first release. Each item is marked as decided, proposed or open. Proposed items are what development started from and can still change.
 
 ## Why
 
@@ -62,7 +62,7 @@ Read from the official documentation and, where noted, from the tools' sources a
 
 ## Milestones
 
-Proposed order. Each milestone ends when its "Done when" holds.
+In the order they were built. A milestone with a "Done when" ended when that held.
 
 ### M0. Skeleton
 
@@ -89,7 +89,7 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 
 ### M4. Release candidate
 
-- Two accounts of each service for a week, then a tagged release.
+- Release candidates in use with several accounts of each service, then a tagged release. The week planned for this was cut short: 0.1.0 follows nine candidates, the last of which ran overnight without a restart (2026-12-08).
 
 ## Open questions
 
@@ -102,6 +102,6 @@ Done when: the windows printed match the usage panel in Claude Code for the same
 | 5 | How long readings are kept, and whether the page shows history | Decided: R10 |
 | 6 | Notifications (a window nearly full, a reset, a sign-in about to end) | Discord, as the other tools here |
 | 7 | How a person signs in to the page | Decided: R8 |
-| 8 | "Done when" for M3 and M4 | |
+| 8 | "Done when" for M3 and M4 | Never written. M3 ended with the page in use, M4 with 0.1.0 |
 | 9 | How often the official clients read the limits on their own | The default interval (P2) should not be shorter. The cache in `~/.claude.json` did not change for 20 minutes while the usage panel was open, so the panel may read only when opened |
 | 10 | Reset passes and usage credits | Codex's `account/rateLimits/read` has `rateLimitResetCredits`, so M1 can show them. Claude's reset passes are not in `usage_report`; its `extra_usage` (usage credits) is, and on the account read in M2 it was off. quotalens shows them and never uses them. The reading carries `reset_passes` and when the first runs out; M1 fills them from `rateLimitResetCredits` |
