@@ -99,6 +99,7 @@ KO = {
     "reset time unknown": "리셋 시각 모름",
     "reset at {time}, waiting for a new reading": "{time}에 리셋됨, 새 값을 기다리는 중",
     "resets in {span} · {time}": "{span} 뒤 리셋 · {time}",
+    "{time} (resets in {span})": "{time} ({span} 뒤 리셋)",
     "last read failed": "마지막 읽기 실패",
     "sign-in ended": "로그인 만료됨",
     "sign-in ends in {span}": "{span} 뒤 로그인 만료",

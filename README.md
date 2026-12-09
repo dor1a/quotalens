@@ -101,7 +101,7 @@ The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs
 
 ## Alerts
 
-Off until a webhook is set. The server looks every 5 minutes, puts all that is new in one message and sends it to each webhook.
+Off until a webhook is set. The server looks every 5 minutes, puts all that is new in one message and sends it to each webhook. In a message each account gets its name with the service and tag on one line, then a line for each part of what happened, such as `Weekly 100% used` and `Dec 09 00:00 (resets in 7h 51m)`; an account with two windows in the same alert is named once.
 
 | Variable | |
 | -- | -- |

@@ -182,7 +182,8 @@ class LookTest(unittest.TestCase):
 class WordsTest(unittest.TestCase):
     def lines(self, readings, tags=None, lang="en", zone=None, state=State(), now=NOW):
         events, _ = look(readings, state, now, NOW - DAY, INTERVAL)
-        return [(g.title, [(line.name, line.text) for line in g.lines]) for g in groups(events, readings, tags or {}, now, zone, lang)]
+        return [(g.title, [(line.name, line.text, line.details) for line in g.lines])
+                for g in groups(events, readings, tags or {}, now, zone, lang)]
 
     def test_each_kind_names_the_account_as_the_page_does(self):
         codex = Reading("codex", "home", NOW - 2 * HOUR, (Window("primary", 93.7, RESET, 10080),), email="me@example.com",
@@ -190,30 +191,38 @@ class WordsTest(unittest.TestCase):
         claude = read(100, email="me@example.com", login_expires_at=NOW + DAY)
         shown = self.lines([claude, codex], {("claude", "work"): "dev team"})
         self.assertEqual([title for title, _ in shown], ["Limit reached", "Near a limit", "Sign-in ending", "Cannot be read"])
-        self.assertEqual(shown[0][1], [("me", "(Claude, dev team) Weekly 100% used · resets in 3d 0h · Dec 11 03:00")])
-        self.assertEqual(shown[1][1], [("me", "(Codex) Weekly 93% used · resets in 3d 0h · Dec 11 03:00")])
-        self.assertEqual(shown[2][1], [("me", "(Claude, dev team) sign-in ends in 1d 0h · Dec 09 03:00")])
-        (_, text), = shown[3][1]
-        self.assertTrue(text.startswith("(Codex) not read for 2h 00m · refresh token of [email] revoked xxx"), text)
-        self.assertTrue(text.endswith("x…"))
-        self.assertLess(len(text), 200)
+        self.assertEqual(shown[0][1], [("me", "(Claude, dev team)", ("Weekly 100% used", "Dec 11 03:00 (resets in 3d 0h)"))])
+        self.assertEqual(shown[1][1], [("me", "(Codex)", ("Weekly 93% used", "Dec 11 03:00 (resets in 3d 0h)"))])
+        self.assertEqual(shown[2][1], [("me", "(Claude, dev team)", ("sign-in ends in 1d 0h", "Dec 09 03:00"))])
+        (_, text, (ago, reason)), = shown[3][1]
+        self.assertEqual((text, ago), ("(Codex)", "not read for 2h 00m"))
+        self.assertTrue(reason.startswith("refresh token of [email] revoked xxx"), reason)
+        self.assertTrue(reason.endswith("x…"))
+        self.assertLess(len(reason), 200)
 
     def test_in_korean_and_in_the_pages_zone(self):
         shown = self.lines([read(90)], lang="ko", zone=ZoneInfo("Asia/Seoul"))
-        self.assertEqual(shown, [("한도에 가까움", [("work", "(Claude) 주간 90% 사용 · 3일 0시간 뒤 리셋 · 12월 11일 12:00")])])
+        self.assertEqual(shown, [("한도에 가까움", [("work", "(Claude)", ("주간 90% 사용", "12월 11일 12:00 (3일 0시간 뒤 리셋)"))])])
 
     def test_a_reset_says_how_much_is_used_when_that_is_known(self):
         both = [Reading("claude", "work", NOW, (Window("five_hour", 100, NOW + HOUR), Window("weekly", 95, RESET)))]
         _, state = look(both, State(), NOW, NOW - DAY, INTERVAL)
         later = NOW + 2 * HOUR
         self.assertEqual(self.lines([read(4, later)], state=state, now=later),
-                         [("Limit reset", [("work", "(Claude) Weekly 4% used"), ("work", "(Claude) 5-hour")])])
+                         [("Limit reset", [("work", "(Claude)", ("Weekly 4% used", "5-hour"))])])
+
+    def test_one_account_full_in_two_windows_is_named_once(self):
+        both = Reading("claude", "work", NOW, (Window("five_hour", 100, NOW + HOUR), Window("weekly", 100, RESET)))
+        other = read(100, account="home")
+        self.assertEqual(self.lines([both, other]), [("Limit reached", [
+            ("work", "(Claude)", ("5-hour 100% used", "04:00 (resets in 1h 00m)", "Weekly 100% used", "Dec 11 03:00 (resets in 3d 0h)")),
+            ("home", "(Claude)", ("Weekly 100% used", "Dec 11 03:00 (resets in 3d 0h)"))])])
 
     def test_an_account_never_read_and_readings_that_stopped(self):
         never = Reading("codex", "home", NOW - 2 * HOUR, error="not signed in", tried_at=NOW, failures=4)
-        self.assertEqual(self.lines([never]), [("Cannot be read", [("home", "(Codex) not read yet · not signed in")])])
+        self.assertEqual(self.lines([never]), [("Cannot be read", [("home", "(Codex)", ("not read yet", "not signed in"))])])
         self.assertEqual(self.lines([read(1, NOW - 2 * HOUR)]),
-                         [("No readings coming in", [("", "No reading has come in for 2h 00m. Check that the watcher is running.")])])
+                         [("No readings coming in", [("", "No reading has come in for 2h 00m. Check that the watcher is running.", ())])])
 
     def test_every_word_is_there_in_korean(self):
         from quotalens.server.alerts import KINDS
@@ -243,6 +252,22 @@ class MessageTest(unittest.TestCase):
         self.assertEqual([run["text"] for run in card["body"][2]["inlines"]], ["my_work* ", "(Claude) **x**"])
         self.assertEqual(card["actions"], [{"type": "Action.OpenUrl", "title": "페이지 열기", "url": "https://page.example"}])
 
+    def test_an_account_takes_a_line_for_each_detail_and_a_gap_after_it(self):
+        lines = (Line("wj02", "(Claude, lab)", ("Weekly 100% used", "Dec 09 00:00 (resets in 7h 51m)")),
+                 Line("wj05", "(Codex)", ("5-hour 100% used",)), Line("", "and 1 more"))
+        body = notify.teams([Group("Limit reached", BAD, lines)], "", "en")["attachments"][0]["content"]["body"]
+        self.assertEqual([([run["text"] for run in b["inlines"]], b["spacing"]) for b in body[2:]], [
+            (["wj02 ", "(Claude, lab)"], "Small"), (["Weekly 100% used"], "None"), (["Dec 09 00:00 (resets in 7h 51m)"], "None"),
+            (["wj05 ", "(Codex)"], "Medium"), (["5-hour 100% used"], "None"), (["and 1 more"], "Medium")])
+        description = notify.discord([Group("Limit reached", BAD, lines)], "", "en")["embeds"][0]["description"]
+        self.assertEqual(description, "**wj02** (Claude, lab)\nWeekly 100% used\nDec 09 00:00 (resets in 7h 51m)\n\n"
+                                      "**wj05** (Codex)\n5-hour 100% used\n\nand 1 more")
+
+    def test_a_detail_that_starts_like_a_list_stays_text_in_discord(self):
+        line = Line("work", "(Claude)", ("not read for 2h 00m", "- timeout", "+ retry", "1. first", "2) second", "-1% used"))
+        description = notify.discord([Group("Cannot be read", BAD, (line,))], "", "en")["embeds"][0]["description"]
+        self.assertEqual(description.split("\n")[1:], ["not read for 2h 00m", "\\- timeout", "\\+ retry", "1\\. first", "2\\) second", "-1% used"])
+
     def test_a_long_message_is_cut_to_what_the_service_takes(self):
         long = [Group(f"Title {n}", BAD, tuple(Line("가_" * 40, "나*" * 120) for _ in range(60))) for n in range(9)]
         embeds = notify.discord(long, "https://page.example", "en")["embeds"]
@@ -253,15 +278,17 @@ class MessageTest(unittest.TestCase):
         card = notify.teams(long, "https://page.example", "en")
         self.assertLessEqual(len(json.dumps(card, ensure_ascii=False).encode()), 28 * 1024)
         def lines(count):
-            return [Group("Title", BAD, tuple(Line(f"account-{n}", "(Claude) Weekly 95% used") for n in range(count)))]
+            return [Group("Title", BAD, tuple(Line(f"account-{n}", "(Claude)", ("Weekly 95% used", "Dec 11 03:00 (resets in 3d 0h)"))
+                                              for n in range(count)))]
 
         for build in (notify.discord, notify.teams):
-            text = json.dumps(build(lines(70), "", "en"))
-            self.assertIn("account-69", text)
+            text = json.dumps(build(lines(30), "", "en"))
+            self.assertIn("account-29", text)
             self.assertNotIn("more", text)
-        # As many as fit, not a round number.
+        # As many as fit, not a round number: what is left is less than one more account's lines.
         description = notify.discord(lines(500), "", "en")["embeds"][0]["description"]
-        self.assertTrue(4096 - 60 < len(description) <= 4096, len(description))
+        account = len("\n\n**account-100** (Claude)\nWeekly 95% used\nDec 11 03:00 (resets in 3d 0h)")
+        self.assertTrue(4096 - account < len(description) <= 4096, len(description))
         self.assertTrue(description.endswith(f"\nand {500 - description.count('account-')} more"))
 
     def test_room_that_long_lines_leave_goes_to_short_ones(self):

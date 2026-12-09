@@ -112,13 +112,15 @@ def percent_text(used: float) -> str:
     return f"{math.ceil(used * 100) / 100:g}" if used > 100 else str(math.floor(used))
 
 
-def reset_text(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+def reset_text(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str, clock_first: bool = False) -> str:
+    """When the window resets. Alerts put the clock first, as a line of its own."""
     if w.resets_at is None:
         return tr(lang, "reset time unknown")
     shown = _to_minute(w.resets_at)
     if w.resets_at <= now:
         return tr(lang, "reset at {time}, waiting for a new reading", time=clock_text(shown, now, zone, lang))
-    return tr(lang, "resets in {span} · {time}", span=span_text(shown - now, lang), time=clock_text(shown, now, zone, lang))
+    words = "{time} (resets in {span})" if clock_first else "resets in {span} · {time}"
+    return tr(lang, words, span=span_text(shown - now, lang), time=clock_text(shown, now, zone, lang))
 
 
 def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:

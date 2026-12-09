@@ -28,12 +28,14 @@ MAX_LINK = 2000  # a longer address of the page is left out, so that the lines h
 # What Discord reads as formatting, a mention, a link or an emoji's name. A colon before a digit or
 # a space, as in a time, is none of them.
 MARKDOWN = re.compile(r"([\\*_~`|<>\[\]#@]|:(?=[^\s\d]))")
+LIST = re.compile(r"^(\s*)(\d*)([-+.)])(?=\s)")  # a list marker at the start of a line
 
 
 @dataclass(frozen=True)
 class Line:
     name: str  # the account, shown in bold; empty when the line is about none
-    text: str
+    text: str  # after the name, on the same line
+    details: tuple[str, ...] = ()  # each on a line of its own under it
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,11 @@ def _units(text: str) -> int:
 
 def _short(url: str) -> str:
     return url if _units(url) <= MAX_LINK else ""
+
+
+def _joined(lines: tuple[Line, ...], text: Callable[[Line], str]) -> str:
+    """The lines one under the other, with an empty line after an account that takes several."""
+    return "".join(("\n\n" if lines[i - 1].details else "\n") * bool(i) + text(line) for i, line in enumerate(lines))
 
 
 def _fitting(groups: list[Group], lang: str, build: Callable[[list[Group]], dict], fits: Callable[[dict], bool]) -> dict:
@@ -82,10 +89,11 @@ def discord(groups: list[Group], url: str, lang: str) -> dict:
 
     def text(line: Line) -> str:
         name = f"**{MARKDOWN.sub(r'\\\1', line.name)}** " if line.name else ""
-        return name + MARKDOWN.sub(r"\\\1", line.text)
+        details = (LIST.sub(r"\1\2\\\3", MARKDOWN.sub(r"\\\1", d)) for d in line.details)  # each starts a line
+        return name + "\n".join((MARKDOWN.sub(r"\\\1", line.text), *details))
 
     def build(groups: list[Group]) -> dict:
-        embeds = [{"title": g.title, "description": "\n".join(map(text, g.lines)), "color": DISCORD_COLORS[g.tone]} for g in groups]
+        embeds = [{"title": g.title, "description": _joined(g.lines, text), "color": DISCORD_COLORS[g.tone]} for g in groups]
         if url:
             embeds[-1]["description"] += f"\n[{tr(lang, 'Open the page')}]({url})"
         return {"username": "quotalens", "allowed_mentions": {"parse": []}, "embeds": embeds}
@@ -102,15 +110,20 @@ def teams(groups: list[Group], url: str, lang: str) -> dict:
     which Teams shows as they are; a text block would read Markdown in an account's name."""
     url = _short(url)
 
-    def block(line: Line) -> dict:
-        runs = [{"type": "TextRun", "text": line.name + " ", "weight": "Bolder"}] if line.name else []
-        return {"type": "RichTextBlock", "spacing": "Small", "inlines": [*runs, {"type": "TextRun", "text": line.text}]}
+    def blocks(lines: tuple[Line, ...]) -> list[dict]:
+        out = []
+        for i, line in enumerate(lines):
+            runs = [{"type": "TextRun", "text": line.name + " ", "weight": "Bolder"}] if line.name else []
+            spacing = "Medium" if i and lines[i - 1].details else "Small"  # a gap between one account's lines and the next
+            out.append({"type": "RichTextBlock", "spacing": spacing, "inlines": [*runs, {"type": "TextRun", "text": line.text}]})
+            out += [{"type": "RichTextBlock", "spacing": "None", "inlines": [{"type": "TextRun", "text": d}]} for d in line.details]
+        return out
 
     def build(groups: list[Group]) -> dict:
         body: list[dict] = [{"type": "TextBlock", "text": "quotalens", "size": "Small", "isSubtle": True}]
         for g in groups:
             body.append({"type": "TextBlock", "text": g.title, "size": "Medium", "weight": "Bolder", "color": TEAMS_COLORS[g.tone], "wrap": True})
-            body += map(block, g.lines)
+            body += blocks(g.lines)
         card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
                 "body": body, "msteams": {"width": "Full"}}
         if url:

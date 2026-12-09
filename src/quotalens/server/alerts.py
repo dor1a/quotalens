@@ -209,28 +209,29 @@ def look(readings: list[Reading], state: State, now: dt.datetime, since: dt.date
     return events, State(accounts, quiet)
 
 
-def _text(event: Event, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
+def _details(event: Event, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> tuple[str, ...]:
+    """What happened, a line for each part."""
     r, w = event.reading, event.window
     if event.kind == "quiet":
-        return tr(lang, "No reading has come in for {span}. Check that the watcher is running.", span=span_text(now - r.last_at, lang))
+        return (tr(lang, "No reading has come in for {span}. Check that the watcher is running.", span=span_text(now - r.last_at, lang)),)
     if event.kind == "back":
-        return tr(lang, "The watcher sends readings again.")
+        return (tr(lang, "The watcher sends readings again."),)
     if w is not None:
         label = window_label(w, lang)
         used = f"{label} {tr(lang, '{percent}% used', percent=percent_text(w.used_percent))}"
         if event.kind != "reset":
-            return f"{used} · {reset_text(w, now, zone, lang)}"
-        return used if w in r.windows else label
+            return used, reset_text(w, now, zone, lang, clock_first=True)
+        return (used if w in r.windows else label,)
     if event.kind in ("ending", "ended"):
         ends = r.login_expires_at
         text = tr(lang, "sign-in ended") if event.kind == "ended" else tr(lang, "sign-in ends in {span}", span=span_text(ends - now, lang))
-        return f"{text} · {clock_text(ends, now, zone, lang)}"
+        return text, clock_text(ends, now, zone, lang)
     ago = span_text(max(now - r.read_at, dt.timedelta()), lang)
     if event.kind == "readable":
-        return tr(lang, "read {span} ago", span=ago)
+        return (tr(lang, "read {span} ago", span=ago),)
     reason = " ".join(without_emails(r.error).split())
     reason = reason if len(reason) <= MAX_REASON else reason[:MAX_REASON - 1] + "…"
-    return (tr(lang, "not read yet") if r.never_read else tr(lang, "not read for {span}", span=ago)) + f" · {reason}"
+    return (tr(lang, "not read yet") if r.never_read else tr(lang, "not read for {span}", span=ago)), reason
 
 
 def groups(events: list[Event], readings: list[Reading], tags: dict[Key, str], now: dt.datetime, zone: ZoneInfo | None,
@@ -240,14 +241,21 @@ def groups(events: list[Event], readings: list[Reading], tags: dict[Key, str], n
     for service in SERVICE_NAMES:
         names |= shown_names([r for r in readings if r.service == service])
 
-    def line(event: Event) -> Line:
-        text, r = _text(event, now, zone, lang), event.reading
-        if event.kind in ("quiet", "back"):
-            return Line("", text)
-        name = names[r.key] if len(names[r.key]) <= MAX_NAME else names[r.key][:MAX_NAME - 1] + "…"
-        return Line(name, f"({', '.join(filter(None, (SERVICE_NAMES[r.service], tags.get(r.key))))}) {text}")
+    def lines(kind: str) -> tuple[Line, ...]:
+        """One line for each account, its events' details together under it."""
+        out: dict[Key | int, Line] = {}
+        for n, event in enumerate(e for e in events if e.kind == kind):
+            details, r = _details(event, now, zone, lang), event.reading
+            if kind in ("quiet", "back"):
+                out[n] = Line("", details[0])
+            elif r.key in out:
+                out[r.key] = replace(out[r.key], details=out[r.key].details + details)
+            else:
+                name = names[r.key] if len(names[r.key]) <= MAX_NAME else names[r.key][:MAX_NAME - 1] + "…"
+                out[r.key] = Line(name, f"({', '.join(filter(None, (SERVICE_NAMES[r.service], tags.get(r.key))))})", details)
+        return tuple(out.values())
 
-    found = {kind: tuple(line(e) for e in events if e.kind == kind) for kind in KINDS}
+    found = {kind: lines(kind) for kind in KINDS}
     return [Group(tr(lang, title), tone, found[kind]) for kind, (title, tone) in KINDS.items() if found[kind]]
 
 
