@@ -94,7 +94,7 @@ The page is open until `QUOTALENS_OIDC_ISSUER` is set. With it, the server signs
 | `QUOTALENS_OIDC_CLIENT_ID`, `QUOTALENS_OIDC_CLIENT_SECRET` | The client. Leave the secret empty for a public client |
 | `QUOTALENS_OIDC_GROUPS` | Comma-separated groups from the token's `groups` claim; a person in any one gets in. Empty lets in anyone the provider signs in |
 | `QUOTALENS_OIDC_ADMIN_GROUPS` | Groups whose people can also add accounts and sign them out; they see the page too. Empty lets nobody |
-| `QUOTALENS_PUBLIC_URL` | The page's address as browsers see it. The callback is `/oidc/callback` under it |
+| `QUOTALENS_PUBLIC_URL` | The page's address as browsers see it. The callback is `/oidc/callback` under it. Signing out goes back to `/` under it, so the client has to allow that address after logout too (Keycloak: Valid post logout redirect URIs) |
 | `QUOTALENS_SESSION_HOURS` | How long a sign-in lasts, 12 by default. Sessions are kept in memory, so a restart signs everyone out |
 
 `deploy/compose/compose.sso.yaml` runs the page against a local Keycloak with test users for trying this out: `alice` is an admin, `carol` can only look and `bob` is refused. Each one's password is the name.
