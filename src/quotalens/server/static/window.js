@@ -12,7 +12,7 @@
       return r.ok ? r.text() : "gone";
     }).then(function (now) {
       if (now.trim() === mark) again();
-      else location.replace("/accounts/job");
+      else location.replace("/accounts/job" + location.search);
     }, again);
   }
   again();

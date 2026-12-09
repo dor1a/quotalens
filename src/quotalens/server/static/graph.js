@@ -2,6 +2,19 @@
 // share at that time. The arrow keys move it when the graph has the focus.
 (function () {
   "use strict";
+  // V puts the graph alone on the page and back, as on a Grafana panel; Escape also goes back.
+  document.addEventListener("keydown", function (event) {
+    var zoom = document.querySelector(".graph-zoom");
+    if (!zoom || zoom.closest("[inert]") || event.defaultPrevented || event.repeat) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    var target = event.target;
+    if (target.closest && target.closest("input, textarea, select, [contenteditable]")) return;
+    var full = zoom.getAttribute("data-full") === "true";
+    if (event.key === "v" || event.key === "V" || (full && event.key === "Escape")) {
+      event.preventDefault();
+      zoom.click();
+    }
+  });
   document.addEventListener("DOMContentLoaded", function () {
     var plot = document.querySelector("[data-graph]");
     if (!plot) return;
@@ -69,10 +82,10 @@
         var row = add(tip, "div", "graph-tip-row");
         var key = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         key.setAttribute("class", "graph-key");
-        key.setAttribute("viewBox", "0 0 18 4");
+        key.setAttribute("viewBox", "0 0 24 4");
         var line = document.createElementNS("http://www.w3.org/2000/svg", "path");
         line.setAttribute("class", r.series.color);
-        line.setAttribute("d", "M1 2h16");
+        line.setAttribute("d", "M2 2h20");
         key.appendChild(line);
         row.appendChild(key);
         add(row, "span", "graph-value", r.value[1] + "%");
@@ -106,7 +119,11 @@
     plot.addEventListener("pointerleave", hide);
     plot.addEventListener("blur", hide);
     plot.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") { hide(); return; }
+      if (event.key === "Escape") {
+        // On the larger graph Escape goes back at once; else it only takes the values away.
+        if (!tip.hidden) { hide(); if (!document.querySelector(".graph-full")) event.stopPropagation(); }
+        return;
+      }
       var step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
       if (!step) return;
       event.preventDefault();

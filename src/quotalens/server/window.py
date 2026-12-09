@@ -39,8 +39,9 @@ def _job(job: Job) -> str:
     return f'<input type="hidden" name="job" value="{escape(job.id)}">'
 
 
-def _close(job: Job, token: str, lang: str, text: str) -> str:
-    return _form("/accounts/close", token, f'{_job(job)}<button type="submit" class="button">{escape(tr(lang, text))}</button>')
+def _close(job: Job, token: str, lang: str, text: str, view: str) -> str:
+    return _form(address("/accounts/close", view), token,
+                 f'{_job(job)}<button type="submit" class="button">{escape(tr(lang, text))}</button>')
 
 
 def add(token: str, lang: str, view: str = "") -> str:
@@ -51,7 +52,7 @@ def add(token: str, lang: str, view: str = "") -> str:
     body = (f'<fieldset class="choices"><legend>{escape(tr(lang, "Service"))}</legend>{choices}</fieldset>'
             f'<div class="window-foot"><a class="button" href="{escape(address("/", view))}">{escape(tr(lang, "Cancel"))}</a>'
             f'<button type="submit" class="button button-main">{escape(tr(lang, "Start"))}</button></div>')
-    return _window(tr(lang, "Add an account"), _form("/accounts/new", token, body))
+    return _window(tr(lang, "Add an account"), _form(address("/accounts/new", view), token, body))
 
 
 def link(window: str, service: str, account: str, view: str = "") -> str:
@@ -89,26 +90,27 @@ def sign_out(service: str, account: str, shown: str, token: str, lang: str, view
             f'{_account(service, account)}'
             f'<div class="window-foot"><a class="button" href="{escape(address("/", view))}" autofocus>{escape(tr(lang, "Cancel"))}</a>'
             f'<button type="submit" class="button button-danger">{escape(tr(lang, "Sign out account"))}</button></div>')
-    return _window(tr(lang, "Sign out account"), _form("/accounts/sign-out", token, body))
+    return _window(tr(lang, "Sign out account"), _form(address("/accounts/sign-out", view), token, body))
 
 
-def progress(job: Job, token: str, lang: str) -> str:
-    """Where a started job is: waiting, the link to open, checking, or why it failed."""
+def progress(job: Job, token: str, lang: str, view: str = "") -> str:
+    """Where a started job is: waiting, the link to open, checking, or why it failed. `view` is what
+    the graph showed when the job was started, for the page it goes back to."""
     if job.kind == SIGN_OUT:
         title = tr(lang, "Sign out account")
     else:
         title = tr(lang, "Add a {service} account", service=SERVICE_NAMES[job.service])
     if job.state == FAILED:
-        again = (f'<a class="button button-main" href="/accounts/new">{escape(tr(lang, "Start again"))}</a>'
+        again = (f'<a class="button button-main" href="{escape(address("/accounts/new", view))}">{escape(tr(lang, "Start again"))}</a>'
                  if job.kind != SIGN_OUT else "")
         return _window(title, f'<p class="window-error" role="alert">{escape(tr(lang, REASONS[job.reason]))}</p>'
-                              f'<div class="window-foot">{_close(job, token, lang, "Close")}{again}</div>')
+                              f'<div class="window-foot">{_close(job, token, lang, "Close", view)}{again}</div>')
     if job.kind == SIGN_OUT:
         # Closing does not call the sign-out back, so the window offers none.
         return _window(title, _busy(tr(lang, "Signing the account out…")), job.mark)
-    foot = f'<div class="window-foot">{_close(job, token, lang, "Cancel")}</div>'
+    foot = f'<div class="window-foot">{_close(job, token, lang, "Cancel", view)}</div>'
     if job.state == OPEN:
-        return _window(title, _steps(job, token, lang) + foot, job.mark)
+        return _window(title, _steps(job, token, lang, view) + foot, job.mark)
     text = "Checking the sign-in…" if job.state == CHECKING else "Getting the sign-in link…"
     return _window(title, _busy(tr(lang, text)) + foot, job.mark)
 
@@ -117,7 +119,7 @@ def _busy(text: str) -> str:
     return f'<p class="busy" role="status"><span class="spinner" aria-hidden="true"></span>{escape(text)}</p>'
 
 
-def _steps(job: Job, token: str, lang: str) -> str:
+def _steps(job: Job, token: str, lang: str, view: str) -> str:
     link = (f'<li><p>{escape(tr(lang, "Open this page and sign in with the account to add."))}</p>'
             f'<a class="button button-main" href="{escape(job.link)}" target="_blank" rel="noopener noreferrer">'
             f'{escape(tr(lang, "Open the sign-in page"))}</a></li>')
@@ -127,7 +129,7 @@ def _steps(job: Job, token: str, lang: str) -> str:
                 f'<p class="hint">{escape(tr(lang, "This window closes by itself when the sign-in is done. Device code sign-in has to be turned on in the ChatGPT security settings first."))}</p>')
     error = (f'<p class="window-error" role="alert">{escape(tr(lang, "That was not the whole code. Copy all of it, the # in the middle too."))}</p>'
              if job.again else "")
-    paste = _form("/accounts/code", token,
+    paste = _form(address("/accounts/code", view), token,
                   f'{_job(job)}<label for="code">{escape(tr(lang, "Paste the code the browser shows afterwards."))}</label>{error}'
                   f'<div class="paste"><input id="code" name="code" type="text" required maxlength="2048" autocomplete="off" '
                   f'autocapitalize="off" spellcheck="false" class="mono">'

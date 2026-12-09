@@ -6,9 +6,10 @@
   var KEY = "quotalens-scroll";
   var AGE = 10000; // ms; after a longer way around, such as signing in, the page starts at the top
   var list = document.querySelector(".graph-list");
+  var full = document.querySelector(".graph-full") ? 1 : 0;  // the larger graph has a page of another height
 
   window.addEventListener("pagehide", function () {
-    try { sessionStorage.setItem(KEY, [Date.now(), window.scrollY, list ? list.scrollTop : 0].join(" ")); } catch (e) { /* stays at the top */ }
+    try { sessionStorage.setItem(KEY, [Date.now(), window.scrollY, list ? list.scrollTop : 0, full].join(" ")); } catch (e) { /* stays at the top */ }
   });
   try {
     var left = (sessionStorage.getItem(KEY) || "").split(" ").map(Number);
@@ -18,6 +19,6 @@
     // After a step back or forward, what was kept is from the page just left, not from this one.
     if (list && type !== "back_forward") list.scrollTop = left[2] || 0;
     // The browser itself puts the page back after a reload and a step back.
-    if (type === "navigate") window.scrollTo(0, left[1]);
+    if (type === "navigate" && left[3] === full) window.scrollTo(0, left[1]);
   } catch (e) { /* stays at the top */ }
 })();

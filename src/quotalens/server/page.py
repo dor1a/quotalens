@@ -126,8 +126,12 @@ def reset_text(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str, cl
 def _window(w: Window, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> str:
     percent = percent_text(w.used_percent)
     width = min(math.floor(w.used_percent), 100) // 5 * 5
+    # Beside the window it is about, so an account with two windows shows which one.
+    state = ("over limit" if w.used_percent > 100 else "limit reached" if w.used_percent >= 100
+             else "near limit" if w.used_percent >= NEAR else "")
+    pill = f'<span class="pill pill-danger">{escape(tr(lang, state))}</span>' if state else ""
     return (f'<div class="win level-{_level(w.used_percent)}">'
-            f'<div class="win-head"><span class="win-name">{escape(window_label(w, lang))}</span>'
+            f'<div class="win-head"><span class="win-title"><span class="win-name">{escape(window_label(w, lang))}</span>{pill}</span>'
             # "used" is spelled out: Codex's own /status shows the remaining share, so a bare
             # number reads the wrong way round next to it.
             f'<span class="win-val"><span class="win-pct">{percent}%</span>'
@@ -183,10 +187,6 @@ def _row(r: Reading, now: dt.datetime, zone: ZoneInfo | None, lang: str, shown: 
         ends = (tr(lang, "sign-in ended") if r.login_expires_at <= now
                 else tr(lang, "sign-in ends in {span}", span=span_text(r.login_expires_at - now, lang)))
         pills.append(f'<span class="pill pill-warn">{escape(ends)}</span>')
-    if any(w.used_percent > 100 for w in r.windows):
-        pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "over limit"))}</span>')
-    elif any(w.used_percent >= NEAR for w in r.windows):
-        pills.append(f'<span class="pill pill-danger">{escape(tr(lang, "near limit"))}</span>')
     pills.append(_passes(r, now, lang))
     windows = ("".join(_window(w, now, zone, lang) for w in r.windows)
                or f'<div class="empty">{escape(tr(lang, "No limits read yet." if r.never_read else "No windows in this reading."))}</div>')
@@ -238,6 +238,13 @@ def _quiet(readings: list[Reading], now: dt.datetime, interval: int, lang: str) 
         return ""
     text = tr(lang, "No reading has come in for {span}. Check that the watcher is running.", span=span_text(quiet, lang))
     return f'<p class="notice">{escape(text)}</p>'
+
+
+def _nothing(lang: str) -> str:
+    """What the page says when no account has been read yet."""
+    return (f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
+            f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p>'
+            f'<p>{escape(tr(lang, "If none comes in, check that the watcher is running and an account is signed in."))}</p></div>')
 
 
 def _summary(readings: list[Reading], now: dt.datetime, lang: str) -> str:
@@ -302,21 +309,22 @@ def _initial(user: str) -> str:
 def render(readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, version: str,
            user: str | None = None, lang: str = "en", admin: bool = False, window: str = "", graph: str = "",
            tags: dict[Key, str] | None = None, powered_by: bool = True, view: str = "",
-           interval: int = DEFAULT_INTERVAL) -> str:
+           interval: int = DEFAULT_INTERVAL, full: bool = False) -> str:
     """The whole page for these readings at `now`, in `lang`, with the graph (graph.py) under the
     tiles, the accounts' tags, the signed-in user when sign-in is on, the account buttons for an
     admin, and a window (window.py) over it. `powered_by` puts the name, the version and the
     source link at the foot, `view` is what is picked on the graph, and `interval` is how often
-    the watcher reads. The page loads itself again every minute, but not under a window, which that
-    would close."""
+    the watcher reads. `full` leaves only the graph under the notice that reads have stopped. The page
+    loads itself again every minute, but not under a window, which that would close."""
     styles = colors((tags or {}).values())
     colored = {key: (text, styles[text]) for key, text in (tags or {}).items()}
-    if readings:
+    if full:
+        # The graph alone, with its way back, even with nothing to draw.
+        body = (_quiet(readings, now, interval, lang) + graph) if readings else graph + _nothing(lang)
+    elif readings:
         body = _quiet(readings, now, interval, lang) + _summary(readings, now, lang) + graph + "".join(_section(s, readings, colored, now, zone, lang, admin, view) for s in SERVICES)
     else:
-        body = (_summary(readings, now, lang) + f'<div class="empty-state"><h2>{escape(tr(lang, "No readings yet"))}</h2>'
-                f'<p>{escape(tr(lang, "The watcher sends one reading per account every interval."))}</p>'
-                f'<p>{escape(tr(lang, "If none comes in, check that the watcher is running and an account is signed in."))}</p></div>')
+        body = _summary(readings, now, lang) + _nothing(lang)
     add = f'<a class="button" href="{escape(address("/accounts/new", view))}">+ {escape(tr(lang, "Add account"))}</a>' if admin else ""
     account = (f'<div class="account"><span class="me"><span class="avatar" aria-hidden="true">{escape(_initial(user))}</span>'
                f'<span class="mono" title="{escape(user)}">{escape(user)}</span></span>'

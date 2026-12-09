@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from quotalens.history import DAY, KEEP, History
 from quotalens.reading import Reading, Window
-from quotalens.server import graph
+from quotalens.server import app, graph, lines, page
 from quotalens.store import Store
 
 UTC = dt.timezone.utc
@@ -174,6 +174,26 @@ class StoreHistoryTest(unittest.TestCase):
         self.assertEqual(self.count(), 1)
 
 
+    def test_colors_are_kept(self):
+        a, b, c, d = ("claude", "a"), ("codex", "b"), ("claude", "c"), ("codex", "d")
+        for n, key in enumerate((a, b, c)):
+            self.store.put(reading(key, ago=3 - n))
+        self.assertEqual(self.store.colors(), {a: 0, b: 1, c: 2})
+        self.store.remove(a, NOW)  # signed out: the others keep theirs
+        self.assertEqual(self.store.colors(), {b: 1, c: 2})
+        self.store.put(reading(d, ago=0.5))  # takes the first free one
+        self.assertEqual(Store(self.store.path).colors(), {b: 1, c: 2, d: 0})
+
+    def test_colors_of_a_file_from_before_they_were_kept(self):
+        for key, ago in ((("codex", "b"), 3), (("claude", "a"), 2), (("claude", "z"), 4)):
+            self.store.put(reading(key, ago=ago))  # z was read first but got last
+        data = json.loads(self.store.path.read_text())
+        del data["colors"]
+        self.store.path.write_text(json.dumps(data))
+        # As they were drawn until then: by the time of their first point.
+        self.assertEqual(Store(self.store.path).colors(), {("claude", "z"): 0, ("codex", "b"): 1, ("claude", "a"): 2})
+
+
 class GraphTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -186,8 +206,8 @@ class GraphTest(unittest.TestCase):
         self.history.add(r)
         self.readings[key] = r
 
-    def render(self, picked="7d", lang="en", zone=None, show="", sort=""):
-        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked, show, sort)
+    def render(self, picked="7d", lang="en", zone=None, show="", sort="", full=False):
+        return graph.render(self.history, list(self.readings.values()), NOW, zone, lang, picked, show, sort, full)
 
     @staticmethod
     def data(page):
@@ -229,11 +249,11 @@ class GraphTest(unittest.TestCase):
     def test_a_line_is_broken_where_nothing_was_read(self):
         for ago in (20, 19.5, 19, 10, 9.5, 9):
             self.add(ago=ago)
-        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', self.render("24h").partition("graph-plot")[2])[1].count("M"), 2)
+        self.assertEqual(re.search(r'<path class="line-1 line-dashed" d="([^"]+)"', self.render("24h").partition("graph-plot")[2])[1].count("M"), 2)
         # An account read every 6 hours has no gaps at that distance.
         for ago in range(48, -1, -6):
             self.add(HOME, ago=ago)
-        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', self.render().partition("graph-plot")[2])[1].count("M"), 1)
+        self.assertEqual(re.search(r'<path class="line-2" d="([^"]+)"', self.render().partition("graph-plot")[2])[1].count("M"), 1)
 
     def test_the_script_knows_where_nothing_was_read(self):
         for hours in (40, 39.5, 39, 10, 9.5):
@@ -246,7 +266,7 @@ class GraphTest(unittest.TestCase):
             if not 1000 <= half_hours < 1024:
                 self.add(ago=half_hours / 2)
         page = self.render("90d")
-        self.assertEqual(re.search(r'<path class="line-1" d="([^"]+)"', page.partition("graph-plot")[2])[1].count("M"), 2)
+        self.assertEqual(re.search(r'<path class="line-1 line-dashed" d="([^"]+)"', page.partition("graph-plot")[2])[1].count("M"), 2)
         values = [v[0] for v in self.data(page)["series"][0]["values"]]
         self.assertIn(AT - 1024 * 1800, values)
         self.assertIn(AT - 999 * 1800, values)
@@ -265,7 +285,7 @@ class GraphTest(unittest.TestCase):
             self.add(ago=half_hours / 2, percent=half_hours % 336 / 4)
         page = self.render("30d")
         self.assertEqual(self.data(page)["series"][0]["values"], [[AT - n * 1800, n % 336 // 4] for n in range(30 * 48 - 1, -1, -1)])
-        line = re.search(r'<path class="line-1" d="([^"]+)"', page.partition("graph-plot")[2])[1]
+        line = re.search(r'<path class="line-1 line-dashed" d="([^"]+)"', page.partition("graph-plot")[2])[1]
         self.assertLessEqual(line.count("L"), 2 * graph.BUCKETS + 2)
 
     def test_past_100_the_scale_grows(self):
@@ -296,16 +316,80 @@ class GraphTest(unittest.TestCase):
         self.add(("claude", "z"), ago=2, percent=20)
         before = colors()
         self.add(("claude", "a"), ago=1, percent=99)
-        self.assertEqual(colors(), {**before, "a": "line-3"})
-        for n in range(14):
+        self.assertEqual(colors(), {**before, "a": "line-3 line-dashed"})
+        for n in range(graph.COLORS - 2):
             self.add(("codex", f"x{n:02}"), ago=0.9 - n / 100)
-        self.assertEqual([colors()[f"x{n:02}"] for n in (4, 5, 12, 13)], ["line-8", "line-1 line-dashed", "line-8 line-dashed", "line-rest"])
+        # A color of its own for every account of either service, until they run out.
+        self.assertEqual([colors()[f"x{n:02}"] for n in (0, graph.COLORS - 4, graph.COLORS - 3)],
+                         ["line-4", f"line-{graph.COLORS}", "line-rest"])
+        self.add(("claude", "b"), ago=0.1)
+        self.assertEqual(colors()["b"], "line-rest line-dashed")
+        self.assertEqual({name: colors()[name] for name in before}, before)
+
+    def test_two_accounts_first_read_in_one_second(self):
+        z, a = ("claude", "z"), ("claude", "a")
+        self.add(z, ago=1)
+        self.add(a, ago=1 - 0.5 / 3600)  # half a second later: the history keeps whole seconds
+        self.assertEqual(self.history.first(z), self.history.first(a))
+        expected = {"z": "line-1 line-dashed", "a": "line-2 line-dashed"}
+        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render())["series"]}, expected)
+        self.history = History(self.history.path, clock=lambda: AT)  # a restart reads the file again
+        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render())["series"]}, expected)
+
+    def test_an_account_read_earlier_but_got_later_comes_after(self):
+        z, a = ("claude", "z"), ("codex", "a")
+        self.add(z, ago=30 / 3600)
+        self.add(a, ago=40 / 3600)  # its read began first but ended later
+        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render())["series"]}, {"z": "line-1 line-dashed", "a": "line-2"})
+
+    def test_the_colors_the_store_keeps(self):
+        self.add(WORK)
+        self.add(HOME)
+        page_ = graph.render(self.history, list(self.readings.values()), NOW, None, "en", colors={WORK: 5})
+        self.assertEqual({s["name"]: s["color"] for s in self.data(page_)["series"]}, {"work": "line-6 line-dashed", "home": "line-rest"})
+
+    def test_the_limit_pill_sits_by_its_window(self):
+        r = reading(WORK, windows=(Window("seven_day", 50, None, 10080), Window("seven_day_fable", 100, None, 10080)))
+        self.assertEqual(re.findall(r'win-name">([^<]+)</span><span class="pill pill-danger">([^<]+)<', page.render([r], NOW, None, "dev")),
+                         [("Weekly Fable", "limit reached")])
+
+    def test_the_line_colors(self):
+        for dark in (False, True):
+            made = lines.colors(dark)
+            self.assertEqual(len(set(made)), graph.COLORS)
+            self.assertTrue(all(re.fullmatch(r"#[0-9a-f]{6}", c) for c in made))
+        self.assertEqual(lines.colors()[:2], ["#007dd6", "#ff611b"])  # made the same every time
+        self.assertEqual(lines.css().count(".line-1 {"), 3)  # light, dark by the system, dark by the toggle
+        self.assertIn(f".line-{graph.COLORS} {{", app._static()["style.css"].decode())
 
     def test_colors_stay_when_the_first_points_are_older_than_a_year(self):
         m, z = ("claude", "m"), ("claude", "z")
         for key, days in ((m, 367), (z, 366), (z, 20), (m, 10), (m, 0), (z, 0)):
             self.add(key, ago=days * 24)
-        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render("90d"))["series"]}, {"m": "line-1", "z": "line-2"})
+        self.assertEqual({s["name"]: s["color"] for s in self.data(self.render("90d"))["series"]}, {"m": "line-1 line-dashed", "z": "line-2 line-dashed"})
+
+    def test_the_graph_alone(self):
+        self.add()
+        self.add(HOME)
+        zoom = r'class="graph-zoom" href="([^"]+)" data-full="(\w+)"'
+        whole, alone = self.render(), self.render(full=True)
+        self.assertEqual(re.findall(zoom, whole), [("/?range=7d&amp;graph=full", "false")])
+        self.assertEqual(re.findall(zoom, alone), [("/?range=7d", "true")])
+        self.assertIn('<section class="graph graph-full">', alone)
+        # The graph's other links keep it alone, or not.
+        for drawn, kept in ((whole, False), (alone, True)):
+            links = re.findall(r'<a href="(/\?[^"]*)"', drawn)
+            self.assertTrue(links)
+            self.assertEqual({"graph=full" in link for link in links}, {kept})
+        self.assertEqual(graph.view("24h", "codex", "usage", True), "range=24h&show=codex&sort=usage&graph=full")
+        readings = list(self.readings.values())
+        self.assertIn('id="claude"', page.render(readings, NOW, None, "dev", graph="GRAPH"))
+        self.assertNotIn('id="claude"', page.render(readings, NOW, None, "dev", graph="GRAPH", full=True))
+        self.assertIn("GRAPH", page.render(readings, NOW, None, "dev", graph="GRAPH", full=True))
+        # With no account the graph still fills the page and leads back.
+        alone = page.render([], NOW, None, "dev", graph="GRAPH", full=True)
+        self.assertIn("GRAPH", alone)
+        self.assertIn("No readings yet", alone)
 
     def test_only_some_accounts(self):
         other = ("codex", "other")

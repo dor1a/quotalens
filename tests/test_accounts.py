@@ -329,6 +329,24 @@ class WindowsTest(HttpTest):
         self.assertEqual(self.request("POST", f"/accounts/tag?{odd}", self.admin, form)[:2], (303, "/?show=%22%3E%3Cb%3E%0D%0AX-Odd:+1"))
         self.assertNotIn("<b>", self.request("GET", f"/?{odd}", self.admin)[2])
 
+    def test_an_account_window_keeps_the_view(self):
+        view = "range=24h&show=claude&sort=usage&graph=full"
+        shown = view.replace("&", "&amp;")
+        self.assertIn(f'action="/accounts/new?{shown}"', self.request("GET", f"/accounts/new?{view}", self.admin)[2])
+        self.assertEqual(self.request("POST", f"/accounts/new?{view}", self.admin, {"token": "form-alice", "service": "claude"})[:2],
+                         (303, f"/accounts/job?{view}"))
+        job, = self.jobs()
+        self.jobs({"id": job["id"], "state": "open", "link": CLAUDE_LINK})
+        page = self.request("GET", f"/accounts/job?{view}", self.admin)[2]
+        self.assertIn(f'action="/accounts/code?{shown}"', page)
+        self.assertIn(f'action="/accounts/close?{shown}"', page)
+        self.assertEqual(self.request("POST", f"/accounts/code?{view}", self.admin, self.form(code="c#s"))[:2], (303, f"/accounts/job?{view}"))
+        self.assertEqual(self.request("POST", f"/accounts/close?{view}", self.admin, self.form())[:2], (303, f"/?{view}"))
+        self.assertEqual(self.request("GET", f"/accounts/job?{view}", self.admin)[:2], (302, f"/?{view}"))
+        self.store.put(Reading("claude", "work", WHEN))
+        self.assertIn(f'action="/accounts/sign-out?{shown}"',
+                      self.request("GET", f"/accounts/sign-out?service=claude&account=work&{view}", self.admin)[2])
+
     def test_tag_colors(self):
         tags = [f"team {n}" for n in range(COLORS)]
         self.assertEqual(sorted(colors(tags).values()), sorted(f"tag tag-{n + 1}" for n in range(COLORS)))

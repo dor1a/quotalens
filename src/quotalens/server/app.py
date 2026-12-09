@@ -19,7 +19,7 @@ from .. import __version__
 from ..jobs import DONE, FAILED, SIGN_IN, SIGN_OUT, Update
 from ..reading import SERVICES, Reading
 from ..store import Store
-from . import graph, i18n, page, window
+from . import graph, i18n, lines, page, window
 from .board import Board
 from .config import Config
 from .oidc import LOGIN_TTL, Session, SignIn, SignInError, SignInExpired
@@ -73,7 +73,9 @@ def _fields(query: str) -> dict[str, str]:
 
 def _static() -> dict[str, bytes]:
     files = resources.files(__package__).joinpath("static")
-    return {name: files.joinpath(name).read_bytes() for name in STATIC}
+    static = {name: files.joinpath(name).read_bytes() for name in STATIC}
+    static["style.css"] += lines.css().encode()
+    return static
 
 
 def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | None = None,
@@ -231,11 +233,12 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
         def _page(self, session: Session | None, window: str = "") -> None:
             readings, at, lang = store.all(), clock(), self._lang()
             fields = self._query()
+            full = fields.get("graph") == graph.FULL
             drawn = graph.render(store.history, readings, at, config.timezone, lang, fields.get("range", ""), fields.get("show", ""),
-                                 fields.get("sort", ""))
+                                 fields.get("sort", ""), full, store.colors())
             html = page.render(readings, at, config.timezone, __version__, session.user if session else None,
                                lang, session is not None and session.admin, window, drawn, store.tags(), config.powered_by, self._view(),
-                               config.interval)
+                               config.interval, full)
             self._send(HTTPStatus.OK, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
         def _query(self) -> dict[str, str]:
@@ -243,7 +246,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
 
         def _view(self) -> str:
             fields = self._query()
-            return graph.view(fields.get("range", ""), fields.get("show", ""), fields.get("sort", ""))
+            return graph.view(fields.get("range", ""), fields.get("show", ""), fields.get("sort", ""), fields.get("graph") == graph.FULL)
 
         def _lang(self) -> str:
             return i18n.pick(self._cookie(i18n.COOKIE))
@@ -289,9 +292,9 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                     self._send(HTTPStatus.OK, f"{'none' if job is None else job.mark}\n".encode(),
                                extra={"Cache-Control": "no-store"})
                 elif job is None or job.state == DONE:
-                    self._redirect("/")
+                    self._redirect(window.address("/", self._view()))
                 else:
-                    self._page(session, window.progress(job, session.form_token, self._lang()))
+                    self._page(session, window.progress(job, session.form_token, self._lang(), self._view()))
 
         def _account_form(self, path: str) -> None:
             """The windows' forms. Each carries the session's form token: the cookie alone would
@@ -304,10 +307,11 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
             sid, session = found
             if not hmac.compare_digest(form.get("token", "").encode(), session.form_token.encode()):
                 raise Refused(HTTPStatus.FORBIDDEN, "this form is from another session; load the page again")
-            following = "/accounts/job"
+            # The view rides along in the address, so the page the job ends on shows the graph as it was.
+            following = window.address("/accounts/job", self._view())
             if path == "/accounts/close":
                 board.close(sid, form.get("job", ""))
-                following = "/"
+                following = window.address("/", self._view())
             elif path == "/accounts/code":
                 board.paste(sid, form.get("job", ""), form.get("code", "").strip())
             elif path == "/accounts/tag":
@@ -326,7 +330,7 @@ def make_handler(config: Config, store: Store, now: Callable[[], dt.datetime] | 
                 else:
                     reading = self._account(form)
                     if reading is None:  # signed out in another window meanwhile
-                        self._redirect("/", status=HTTPStatus.SEE_OTHER)
+                        self._redirect(window.address("/", self._view()), status=HTTPStatus.SEE_OTHER)
                         return
                     kind, (service, account) = SIGN_OUT, reading.key
                 if board.start(sid, session.user, kind, service, account) is None:

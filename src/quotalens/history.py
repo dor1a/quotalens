@@ -157,6 +157,12 @@ class History:
             if key in self._points:
                 self._rewrite({k: points for k, points in self._points.items() if k != key})
 
+    def order(self) -> dict[Key, int]:
+        """Each account's place in the order its first point came in. The file keeps that order when it
+        is written anew, so it holds across restarts."""
+        with self._lock:
+            return {key: n for n, key in enumerate(self._points)}
+
     def first(self, key: Key) -> int | None:
         """When the account's oldest point was read."""
         with self._lock:

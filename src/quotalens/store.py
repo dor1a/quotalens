@@ -1,10 +1,11 @@
-"""The server's readings: the latest one per account and the account's tag, kept in one JSON file,
-and the history of the last year in another next to it (history.py)."""
+"""The server's readings: the latest one per account with the account's tag and graph color, kept
+in one JSON file, and the history of the last year in another next to it (history.py)."""
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import itertools
 import json
 import logging
 import os
@@ -25,6 +26,12 @@ JOINER = chr(0x200D)
 Key = tuple[str, str]
 
 
+def _free(colors: dict[Key, int]) -> int:
+    """The first color no account has."""
+    used = set(colors.values())
+    return next(n for n in itertools.count() if n not in used)
+
+
 def clean_tag(text: str) -> str:
     """A tag as it is kept: one line of at most MAX_TAG characters that can be seen, and the
     joiner that makes one emoji of several."""
@@ -39,11 +46,26 @@ class Store:
     def __init__(self, path: str | os.PathLike) -> None:
         self.path = Path(path)
         self._lock = threading.Lock()
-        self._readings, self._tags = self._load()
+        self._readings, self._tags, colors = self._load()
         self._removed: dict[Key, dt.datetime] = {}  # when an account was signed out
         self.history = History(self.path.with_suffix(".history.jsonl"))
+        self._colors = self._fill(colors)
 
-    def _load(self) -> tuple[dict[Key, Reading], dict[Key, str]]:
+    def _fill(self, colors: dict[Key, int]) -> dict[Key, int]:
+        """The colors as kept, and the first free one for each account that has none: all of them
+        when the file is from before 0.1.2, by the time of their first point in the history, which is
+        the order their colors went by until then. Accounts with no history were not drawn and come
+        last. The next write keeps them."""
+        kept: dict[Key, int] = {}
+        for key, n in sorted(colors.items(), key=lambda item: (item[1], item[0])):
+            if n not in kept.values():
+                kept[key] = n
+        firsts = {k: self.history.first(k) for k in self._readings if k not in kept}
+        for key in sorted(firsts, key=lambda k: (firsts[k] is None, firsts[k] or 0, k)):
+            kept[key] = _free(kept)
+        return kept
+
+    def _load(self) -> tuple[dict[Key, Reading], dict[Key, str], dict[Key, int]]:
         try:
             data = json.loads(self.path.read_bytes().decode("utf-8"))
             if not isinstance(data, dict) or data.get("format") != FORMAT:
@@ -57,13 +79,16 @@ class Store:
                     readings[reading.key] = reading
             saved = data.get("tags") if isinstance(data.get("tags"), dict) else {}  # none before 0.1.0-rc.7
             tags = {key: clean_tag(text) for key in readings if isinstance(text := saved.get("/".join(key)), str)}
-            return readings, {key: text for key, text in tags.items() if text}
+            saved = data.get("colors") if isinstance(data.get("colors"), dict) else {}  # none before 0.1.2
+            colors = {key: n for key in readings
+                      if type(n := saved.get("/".join(key))) is int and 0 <= n < 1_000_000}
+            return readings, {key: text for key, text in tags.items() if text}, colors
         except FileNotFoundError:
-            return {}, {}
+            return {}, {}, {}
         except (OSError, ValueError, RecursionError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
             # The readings come back with the next reads.
             log.warning("%s could not be read (%s); moved to %s, starting empty", self.path, e, set_aside(self.path))
-            return {}, {}
+            return {}, {}, {}
 
     def put(self, reading: Reading) -> bool:
         """Keep the reading unless the account was already read, tried or signed out later. Returns
@@ -101,7 +126,8 @@ class Store:
             if other:
                 self.history.forget(sent.key)
                 tags = {k: t for k, t in tags.items() if k != sent.key}
-            self._save({**self._readings, reading.key: reading}, tags)
+            colors = self._colors if reading.key in self._colors else {**self._colors, reading.key: _free(self._colors)}
+            self._save({**self._readings, reading.key: reading}, tags, colors)
             self.history.add(sent)
             return True
 
@@ -114,8 +140,10 @@ class Store:
             if current is None or current.last_at <= at:
                 self.history.forget(key)
             if current is not None and current.last_at <= at:
+                # Its color is free for the next new account; the others keep theirs.
                 self._save({k: r for k, r in self._readings.items() if k != key},
-                           {k: t for k, t in self._tags.items() if k != key})
+                           {k: t for k, t in self._tags.items() if k != key},
+                           {k: n for k, n in self._colors.items() if k != key})
             self._removed[key] = max(at, self._removed.get(key, at))
 
     def all(self) -> list[Reading]:
@@ -128,6 +156,11 @@ class Store:
         with self._lock:
             return dict(self._tags)
 
+    def colors(self) -> dict[Key, int]:
+        """Each account's color on the graph, a number from 0."""
+        with self._lock:
+            return dict(self._colors)
+
     def tag(self, keys: Collection[Key], text: str) -> None:
         """Gives these accounts a tag, or takes theirs away when the text is empty. Accounts that
         are not here are left out. Raises OSError when the file cannot be written; nothing changes
@@ -139,10 +172,11 @@ class Store:
             tags = {k: t for k, t in self._tags.items() if k not in here}
             if text := clean_tag(text):
                 tags.update(dict.fromkeys(here, text))
-            self._save(self._readings, tags)
+            self._save(self._readings, tags, self._colors)
 
-    def _save(self, readings: dict[Key, Reading], tags: dict[Key, str]) -> None:
+    def _save(self, readings: dict[Key, Reading], tags: dict[Key, str], colors: dict[Key, int]) -> None:
         data = {"format": FORMAT, "readings": [r.to_json() for _, r in sorted(readings.items())],
-                "tags": {"/".join(key): text for key, text in sorted(tags.items())}}
+                "tags": {"/".join(key): text for key, text in sorted(tags.items())},
+                "colors": {"/".join(key): n for key, n in sorted(colors.items()) if key in readings}}
         replace_file(self.path, [json.dumps(data, ensure_ascii=False, indent=1)])
-        self._readings, self._tags = readings, tags
+        self._readings, self._tags, self._colors = readings, tags, colors

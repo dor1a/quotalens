@@ -23,15 +23,17 @@ from ..history import History, Point
 from ..reading import Reading, Window
 from ..store import Key
 from .i18n import tr
+from .lines import COLORS
 from .page import percent_text, shown_names, window_label
 from .window import SERVICE_NAMES
 
 DAYS = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
 DEFAULT = "7d"
+FULL = "full"  # graph=full in the address
 USAGE = "usage"  # the list with the highest first; else Claude before Codex and by name
 DATE_STEP = {30: 5, 90: 15}  # days between two dates under the graph
 WEEKDAYS = "월화수목금토일"
-COLORS = 8  # then the same colors with a dashed line, then gray
+STYLES = {"claude": "line-dashed", "codex": ""}  # the service shows in how its lines are drawn
 BUCKETS = 240  # the parts of the graph's width in which a line has only its lowest and highest point
 VALUES = 1500  # an account's values for the script, a month of reads every half hour; more are thinned to that
 GAP = 3 * 3600  # a line is broken where an account was not read for longer than this
@@ -94,26 +96,34 @@ def _ticks(days: int, now: dt.datetime, zone: ZoneInfo | None, lang: str) -> lis
     return [(t, f"{t.month}/{t.day}" if lang == "ko" else f"{t:%b} {t.day}") for t in ticks]
 
 
-def _color(slot: int) -> str:
-    if slot >= 2 * COLORS:
-        return "line-rest"
-    return f"line-{slot % COLORS + 1}" + (" line-dashed" if slot >= COLORS else "")
+def _color(service: str, slot: int) -> str:
+    """The classes of the line of an account that was read first after `slot` others."""
+    return " ".join(filter(None, (f"line-{slot + 1}" if slot < COLORS else "line-rest", STYLES[service])))
 
 
 def _key(color: str) -> str:
-    return f'<svg class="graph-key" viewBox="0 0 18 4" aria-hidden="true"><path class="{color}" d="M1 2h16"/></svg>'
+    return f'<svg class="graph-key" viewBox="0 0 24 4" aria-hidden="true"><path class="{color}" d="M2 2h20"/></svg>'
 
 
-def view(picked: str, show: str, sort: str) -> str:
-    """What is picked as the query of an address, for the links and forms that come back to the page."""
-    fields = {"range": picked if picked in DAYS else "", "show": show, "sort": sort if sort == USAGE else ""}
+def view(picked: str, show: str, sort: str, full: bool = False) -> str:
+    """What is picked as the query of an address, for the links and forms that come back to the page.
+    `full` is the graph alone on the page, as large as the window allows."""
+    fields = {"range": picked if picked in DAYS else "", "show": show, "sort": sort if sort == USAGE else "", "graph": FULL if full else ""}
     return urllib.parse.urlencode({name: value for name, value in fields.items() if value}, safe=":,")
 
 
-def _link(sort: str, picked: str, service: str = "", accounts: Collection[Key] = ()) -> str:
+def _link(sort: str, full: bool, picked: str, service: str = "", accounts: Collection[Key] = ()) -> str:
     """The page with this much time and only these shown: show=codex or show=codex:home,codex:work."""
     show = ",".join(([service] if service else []) + [":".join(key) for key in sorted(accounts)])
-    return escape("/?" + view(picked, show, sort))
+    return escape("/?" + view(picked, show, sort, full))
+
+
+def _zoom(href: str, full: bool, lang: str) -> str:
+    """The button that puts the graph alone on the page or back; the V key presses it (graph.js)."""
+    label = tr(lang, "Back to the whole page") if full else tr(lang, "Larger graph")
+    corners = "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" if full else "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
+    return (f'<a class="graph-zoom" href="{href}" data-full="{str(full).lower()}" aria-label="{escape(label)}" title="{escape(label)} (V)">'
+            f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{corners}"/></svg></a>')
 
 
 def _tabs(label: str, tabs: list[tuple[str, str, bool]], name: str = "ranges") -> str:
@@ -123,11 +133,13 @@ def _tabs(label: str, tabs: list[tuple[str, str, bool]], name: str = "ranges") -
 
 
 def render(history: History, readings: list[Reading], now: dt.datetime, zone: ZoneInfo | None, lang: str,
-           picked: str = DEFAULT, show: str = "", sort: str = "") -> str:
+           picked: str = DEFAULT, show: str = "", sort: str = "", full: bool = False,
+           colors: dict[Key, int] | None = None) -> str:
     """The graph for the accounts on the page over the picked time. `show` names a service, accounts
     (service:account) or both, with commas between them; names that are not on the page are left out.
-    `sort` is the order of the list."""
-    link = functools.partial(_link, sort)
+    `sort` is the order of the list, `full` the graph alone on the page, and `colors` each account's
+    color as the store keeps it; without them the colors go by the order alone."""
+    link = functools.partial(_link, sort, full)
     picked = picked if picked in DAYS else DEFAULT
     seconds = DAYS[picked] * 24 * 3600
     end = now.timestamp()
@@ -135,10 +147,13 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
     names = {}
     for service in SERVICE_NAMES:
         names |= shown_names([r for r in readings if r.service == service])
-    # Colors go by when an account was first read, so a new one leaves the others' as they are.
-    known = sorted((first, r.key) for r in readings if (first := history.first(r.key)) is not None)
+    order = history.order()
+    known = sorted((order[r.key], r.key) for r in readings if r.key in order)
+    if colors is None:
+        colors = {key: n for n, (_, key) in enumerate(known)}
     series = []
-    for slot, (_, key) in enumerate(known):
+    for _, key in known:
+        slot = colors.get(key, COLORS)
         values = [v for v in _values(history.since(key, start)) if v[0] <= end]
         if values:
             gap = max(GAP, 3 * statistics.median(b[0] - a[0] for a, b in pairwise(values))) if len(values) > 1 else GAP
@@ -147,7 +162,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
                 values = [v for run in runs for v in _thin(run, start, seconds, VALUES // 2)]
             if len(values) > BUCKETS:
                 runs = [_thin(run, start, seconds, BUCKETS) for run in runs]
-            series.append((key, _color(slot), runs, values))
+            series.append((key, _color(key[0], slot), runs, values))
     series.sort(key=lambda s: (list(SERVICE_NAMES).index(s[0][0]), names[s[0]].casefold(), s[0]))
     if sort == USAGE:
         series.sort(key=lambda s: -s[2][-1][-1][1])  # as the lines end
@@ -162,10 +177,12 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
     if len(services) > 1 or accounts:
         tabs = _tabs(tr(lang, "Accounts shown"), [(tr(lang, "All"), link(picked), not accounts and not service)] + [
             (SERVICE_NAMES[s], link(picked, s), not accounts and s == service) for s in services if len(services) > 1], "ranges graph-filter")
-    head = f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>{tabs}{ranges}</div>'
+    zoom = _zoom(_link(sort, not full, picked, service, accounts), full, lang)
+    head = f'<div class="graph-head"><h2 class="section-title">{escape(tr(lang, "Weekly usage"))}</h2>{tabs}{ranges}{zoom}</div>'
+    section = "graph graph-full" if full else "graph"
     if not drawn:
         text = "These accounts have no reading in this time." if series else "Nothing to draw yet. Every read adds a point."
-        return f'<section class="graph">{head}<div class="graph-empty">{escape(tr(lang, text))}</div></section>'
+        return f'<section class="{section}">{head}<div class="graph-empty">{escape(tr(lang, text))}</div></section>'
 
     # A window can go past 100%; the graph then reaches to the next hundred.
     top = 100 * max(1, math.ceil(max(v[1] for _, _, runs, _ in drawn for run in runs for v in run) / 100))
@@ -193,7 +210,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         # The runs go along because thinned values can lie further apart than a gap.
         data.append({"name": name, "service": service_name, "color": color, "runs": [[run[0][0], run[-1][0]] for run in runs],
                      "values": _flat(values)})
-    order = _tabs(tr(lang, "Order of the list"), [(tr(lang, text), _link(by, picked, service, accounts), by == (sort if sort == USAGE else ""))
+    order = _tabs(tr(lang, "Order of the list"), [(tr(lang, text), _link(by, full, picked, service, accounts), by == (sort if sort == USAGE else ""))
                                                   for text, by in (("By name", ""), ("By usage", USAGE))]) if len(listed) > 1 else ""
     lines = "".join(f'<line x1="0" x2="100%" y1="{n * 25}%" y2="{n * 25}%"/>' for n in range(5))
     scale = "".join(f'<text x="100%" y="{n * 25}%" dy="0.35em">{top - top * n // 4}%</text>' for n in range(5))
@@ -203,7 +220,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs, _ in drawn)
     script = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
                          "series": data}, ensure_ascii=False, separators=(",", ":"))
-    return (f'<section class="graph">{head}<div class="graph-body">'
+    return (f'<section class="{section}">{head}<div class="graph-body">'
             f'<svg class="graph-scale" aria-hidden="true">{scale}</svg>'
             f'<div class="graph-plot" tabindex="0" role="img" aria-label="{escape(label)}" data-graph="{escape(script)}">'
             f'<svg class="graph-lines"><g class="graph-grid">{lines}</g>'
