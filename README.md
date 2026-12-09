@@ -20,8 +20,8 @@
 
 - Reads the usage limits of each signed-in account: the share of each window used (five-hour, weekly, per model) and when it resets.
 - Keeps every account apart: one Claude Code configuration directory and one Codex home per account, each with its own sign-in.
-- Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires.
-- Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list, which goes by name or by usage. The history starts with the first reading and is kept for a year.
+- Shows all accounts on one web page, each named by the email it is signed in with, with the last time each was read and a warning before a sign-in expires. A window at 90% or more is marked near limit, at 100% limit reached, and past that over limit.
+- Draws each account's weekly use over the last 24 hours, 7, 30 or 90 days, for all accounts, one service or the accounts you click in the list, which goes by name or by usage. Claude lines are dashed and Codex lines solid, and each account keeps its color when others are added or signed out. The button on the graph, or the V key, shows the graph alone across the page. The history starts with the first reading and is kept for a year.
 - Shows how many limit reset passes an account has left, when the service reports them.
 - Sends [alerts](#alerts) to Discord and Microsoft Teams when a window is nearly full, full or reset, a sign-in is about to end or an account cannot be read.
 - Adds accounts, tags them and signs them out from the page, for people in an admin group.
