@@ -142,9 +142,9 @@ def _parts(names: list[str]) -> list[tuple[str, ...]]:
     what tells them apart: beside studio_ab11, a narrow list shows studio_ab02 as studi…ab02 and not
     studio_a…. A name that starts otherwise is told apart by its start. A name told apart from every
     other within its first EARLY narrow characters stays whole and is cut at its end, where they
-    show, and so does one whose start would keep fewer than HEAD, as the room left before the end
-    for the start's ellipsis would be more than the start. Names of the other service do not count:
-    each line names its service."""
+    show, and so does one whose start would keep fewer than HEAD, which would give way to little
+    more than its ellipsis, and one that is the whole end of another name, which leaves nowhere to
+    cut. Names of the other service do not count: each line names its service."""
     parts: list[tuple[str, ...]] = [(name,) for name in names]
     alike: dict[str, list[int]] = {}
     for n, name in enumerate(names):
@@ -155,7 +155,7 @@ def _parts(names: list[str]) -> list[tuple[str, ...]]:
             cut = len(name) - max(TAIL, end + 1)
             while cut > 0 and _joins(name, cut):
                 cut -= 1
-            if _width(name[:start + 1]) > EARLY and _width(name[:cut]) >= HEAD:
+            if cut > 0 and _width(name[:start + 1]) > EARLY and _width(name[:cut]) >= HEAD:
                 parts[n] = (name[:cut], name[cut:])
     return parts
 

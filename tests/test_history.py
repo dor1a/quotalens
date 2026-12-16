@@ -610,6 +610,14 @@ class GraphTest(unittest.TestCase):
         self.assertEqual([row[2] for row in self.listed(self.render())], [
             ("abcdef1",), ("abcdef2",), ("a가나가1",), ("a가나가2",), ("xycdef1",), ("xycdef2",)])
 
+    def test_a_name_that_is_the_end_of_another_stays_whole(self):
+        # All of the short name is the long one's end, so its cut falls before its start.
+        flag = "\U0001f1f0\U0001f1f7"
+        for n, local in enumerate((f"abcdef{flag}", f"abcdef{flag}Xabcdef{flag}")):
+            self.add(("claude", f"a{n}"), email=f"{local}@example.com")
+        self.assertEqual([row[2] for row in self.listed(self.render())], [
+            (f"abcdef{flag}",), (f"abcdef{flag}", f"Xabcdef{flag}")])
+
     def test_wide_letters_count_twice(self):
         for n, letter in enumerate("갑을병"):
             self.add(("claude", f"a{n}"), email=f"가나다라마{letter}-studio-team@example.com")
