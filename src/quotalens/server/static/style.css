@@ -173,7 +173,13 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
 .graph-list a:focus-visible { outline: 2px solid var(--ink); border-radius: 4px; }
 .graph-list li + li { margin-top: 6px; }
 .graph-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.graph-list .graph-name { font-weight: 600; }
+.graph-list .graph-name { display: flex; font-weight: 600; }
+/* A name too long for the list gives way in the middle: its start is cut, and its end, which tells
+   accounts named alike apart (graph.py), stays. An end too long for the list by itself is cut too,
+   with room left before it for the start's ellipsis. */
+.graph-name-start { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.graph-name-start:not(:only-child) { min-width: 1em; }
+.graph-name-end { flex: none; max-width: calc(100% - 1em); overflow: hidden; text-overflow: ellipsis; }
 .graph-service { flex: none; color: var(--ink-3); }
 .graph-value { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
 .graph-list .graph-value { margin-left: auto; }
@@ -187,6 +193,10 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
 .graph-tip-time { margin-bottom: 4px; color: var(--ink-2); }
 .graph-tip .graph-value { min-width: 36px; text-align: right; }
 .graph-tip .graph-name { color: var(--ink-2); }
+/* Every row has the room the band of the line under the pointer takes, so nothing moves when it comes. */
+.graph-tip .graph-tip-row { margin: 0 -6px; padding: 1px 6px; border-radius: 4px; }
+.graph-tip .graph-tip-near { background: var(--line); }
+.graph-tip-near .graph-name { color: var(--ink); }
 @media (max-width: 760px) {
   .graph-body { grid-template-columns: 36px minmax(0, 1fr); grid-template-rows: 260px 24px auto; }
   .graph-full .graph-body { grid-template-rows: max(260px, calc(100dvh - 280px)) 24px auto; }

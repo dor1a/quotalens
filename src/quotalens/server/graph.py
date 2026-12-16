@@ -13,10 +13,11 @@ import functools
 import json
 import math
 import statistics
+import unicodedata
 import urllib.parse
 from collections.abc import Collection
 from html import escape
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from zoneinfo import ZoneInfo
 
 from ..history import History, Point
@@ -38,6 +39,12 @@ BUCKETS = 240  # the parts of the graph's width in which a line has only its low
 VALUES = 1500  # an account's values for the script, a month of reads every half hour; more are thinned to that
 GAP = 3 * 3600  # a line is broken where an account was not read for longer than this
 SIZE = 1000  # both sides of the lines' own coordinates, stretched to the graph's size
+TAIL = 4  # the fewest characters at the end of a name in the list that stay when it is cut in the middle
+EARLY = 6  # narrow characters the list shows at the start of a name it cuts at the end; a wide one counts as two
+HEAD = 4  # the fewest narrow characters left in a start that gives way, no narrower than the room for its ellipsis
+JOINED = {"Mn", "Mc", "Me", "Sk"}  # accents and skin tones, which go with the character before them
+FLAGS = range(0x1F1E6, 0x1F200)  # regional indicators, two of which make one flag
+JAMO = (range(0x1160, 0x1200), range(0xD7B0, 0xD800))  # Hangul vowels and finals, part of the letter before them
 
 Value = tuple[int, float]
 
@@ -103,6 +110,54 @@ def _color(service: str, slot: int) -> str:
 
 def _key(color: str) -> str:
     return f'<svg class="graph-key" viewBox="0 0 24 4" aria-hidden="true"><path class="{color}" d="M2 2h20"/></svg>'
+
+
+def _shared(names: list[str]) -> list[int]:
+    """How many characters each name has in common at its start with the name most like it, which
+    in sorted order is next to it."""
+    shared = [0] * len(names)
+    for a, b in pairwise(sorted(range(len(names)), key=names.__getitem__)):
+        n = next((i for i, (x, y) in enumerate(zip(names[a], names[b])) if x != y), min(len(names[a]), len(names[b])))
+        shared[a], shared[b] = max(shared[a], n), max(shared[b], n)
+    return shared
+
+
+def _joins(name: str, at: int) -> bool:
+    """Whether the character at `at` is drawn as one with the one before it, so no cut goes there."""
+    code = ord(name[at])
+    if code in FLAGS:
+        return sum(1 for _ in takewhile(lambda c: ord(c) in FLAGS, reversed(name[:at]))) % 2 == 1
+    return unicodedata.category(name[at]) in JOINED or any(code in part for part in JAMO)
+
+
+def _width(text: str) -> int:
+    """The width of some text in narrow characters: a wide one counts as two."""
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def _parts(names: list[str]) -> list[tuple[str, ...]]:
+    """The names of one service in the list, each as its start, which gives way when the list has no
+    room, and its end, which stays (style.css). The end is the shortest one, of at least TAIL
+    characters, that no other name with the same first character ends with, so names alike keep
+    what tells them apart: beside studio_ab11, a narrow list shows studio_ab02 as studi…ab02 and not
+    studio_a…. A name that starts otherwise is told apart by its start. A name told apart from every
+    other within its first EARLY narrow characters stays whole and is cut at its end, where they
+    show, and so does one whose start would keep fewer than HEAD, as the room left before the end
+    for the start's ellipsis would be more than the start. Names of the other service do not count:
+    each line names its service."""
+    parts: list[tuple[str, ...]] = [(name,) for name in names]
+    alike: dict[str, list[int]] = {}
+    for n, name in enumerate(names):
+        alike.setdefault(name[:1], []).append(n)
+    for group in alike.values():
+        some = [names[n] for n in group]
+        for n, name, start, end in zip(group, some, _shared(some), _shared([other[::-1] for other in some])):
+            cut = len(name) - max(TAIL, end + 1)
+            while cut > 0 and _joins(name, cut):
+                cut -= 1
+            if _width(name[:start + 1]) > EARLY and _width(name[:cut]) >= HEAD:
+                parts[n] = (name[:cut], name[cut:])
+    return parts
 
 
 def view(picked: str, show: str, sort: str, full: bool = False) -> str:
@@ -194,13 +249,21 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
         return 1 - percent / top
 
     paths, dots, rows, data = [], [], [], []
+    parts = {}
+    for group in SERVICE_NAMES:
+        keys = [key for key, *_ in listed if key[0] == group]
+        parts |= zip(keys, _parts([names[key] for key in keys]))
     for key, color, runs, values in listed:
         last, name, service_name = runs[-1][-1], names[key], SERVICE_NAMES[key[0]]
+        percent = percent_text(last[1])
         off = accounts and key not in accounts
+        shown = "".join(f'<span class="graph-name-{part}">{escape(text)}</span>' for part, text in zip(("start", "end"), parts[key]))
+        # The label reads the name whole: screen readers would read its two parts as two words.
+        label = f"{name} {service_name} {percent}%"
         rows.append(f'<li><a href="{link(picked, service, accounts ^ {key})}"{" class=\"graph-off\"" if off else ""}'
-                    f'{" aria-current=\"true\"" if key in accounts else ""} title="{escape(name)}">{_key(color)}'
-                    f'<span class="graph-name">{escape(name)}</span><span class="graph-service">{service_name}</span>'
-                    f'<span class="graph-value">{percent_text(last[1])}%</span></a></li>')
+                    f'{" aria-current=\"true\"" if key in accounts else ""} title="{escape(name)}" aria-label="{escape(label)}">{_key(color)}'
+                    f'<span class="graph-name">{shown}</span><span class="graph-service">{service_name}</span>'
+                    f'<span class="graph-value">{percent}%</span></a></li>')
         if off:
             continue
         d = "".join("M" + "L".join(f"{x(at) * SIZE:.1f} {y(p) * SIZE:.1f}" for at, p in run) + ("h0" if len(run) == 1 else "")
@@ -219,7 +282,7 @@ def render(history: History, readings: list[Reading], now: dt.datetime, zone: Zo
     label = tr(lang, "Weekly usage, last {range}", range=tr(lang, picked)) + ": " + ", ".join(
         f"{names[key]} ({SERVICE_NAMES[key[0]]}) {percent_text(runs[-1][-1][1])}%" for key, _, runs, _ in drawn)
     script = json.dumps({"start": start, "end": end, "near": max(GAP / 4, seconds / BUCKETS), "zone": str(zone) if zone else "UTC",
-                         "series": data}, ensure_ascii=False, separators=(",", ":"))
+                         "top": top, "series": data}, ensure_ascii=False, separators=(",", ":"))
     return (f'<section class="{section}">{head}<div class="graph-body">'
             f'<svg class="graph-scale" aria-hidden="true">{scale}</svg>'
             f'<div class="graph-plot" tabindex="0" role="img" aria-label="{escape(label)}" data-graph="{escape(script)}">'

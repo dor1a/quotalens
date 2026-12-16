@@ -3,6 +3,7 @@ import html
 import json
 import re
 import tempfile
+import unicodedata
 import unittest
 from itertools import accumulate
 from pathlib import Path
@@ -289,10 +290,18 @@ class GraphTest(unittest.TestCase):
         self.assertLessEqual(line.count("L"), 2 * graph.BUCKETS + 2)
 
     def test_past_100_the_scale_grows(self):
+        def top(rendered):
+            # The pointer reads the percent at its height from the scale's top.
+            return json.loads(html.unescape(re.search(r'data-graph="([^"]*)"', rendered)[1]))["top"]
+
         self.add(percent=100)
-        self.assertEqual(re.findall(r">(\d+%)</text>", self.render()), ["100%", "75%", "50%", "25%", "0%"])
+        rendered = self.render()
+        self.assertEqual(re.findall(r">(\d+%)</text>", rendered), ["100%", "75%", "50%", "25%", "0%"])
+        self.assertEqual(top(rendered), 100)
         self.add(HOME, percent=130.5)
-        self.assertEqual(re.findall(r">(\d+%)</text>", self.render()), ["200%", "150%", "100%", "50%", "0%"])
+        rendered = self.render()
+        self.assertEqual(re.findall(r">(\d+%)</text>", rendered), ["200%", "150%", "100%", "50%", "0%"])
+        self.assertEqual(top(rendered), 200)
 
     def test_the_times_below(self):
         self.add()
@@ -477,6 +486,142 @@ class GraphTest(unittest.TestCase):
         page = self.render()
         self.assertNotIn("<b>", page)
         self.assertEqual(self.data(page)["series"][0]["name"], "<b>&\"'")
+
+    @staticmethod
+    def listed(page):
+        """Each account in the list: the name on hover, the label read out, and the name's start
+        and end as shown."""
+        side = page.partition('<ul class="graph-list">')[2]
+        rows = re.findall(r'title="([^"]*)" aria-label="([^"]*)">.*?<span class="graph-name">(.*?)</span><span class="graph-service">', side)
+        return [(html.unescape(title), html.unescape(label), tuple(map(html.unescape, re.findall(r'<span class="graph-name-(?:start|end)">([^<]*)</span>', name))))
+                for title, label, name in rows]
+
+    def assert_apart(self, page):
+        """No end the list keeps is the end of another name of the same service and first character,
+        so ends tell apart what the starts, cut short, do not."""
+        rows = [(name, label.rsplit(" ", 2)[1], parts) for name, label, parts in self.listed(page)]
+        for name, service, parts in rows:
+            others = [other for other, other_service, _ in rows if other_service == service and other != name and other[0] == name[0]]
+            self.assertFalse(len(parts) == 2 and any(other.endswith(parts[1]) for other in others), (name, parts))
+
+    def test_names_alike_keep_the_end_that_tells_them_apart(self):
+        for n, (local, percent) in enumerate((("studio_ab02", 87), ("studio_ab11", 5), ("studio_ab1", 100))):
+            self.add(("claude", f"a{n}"), percent=percent, email=f"{local}@example.com")
+        self.add(("codex", "b"), percent=100, email="studio-ab02@example.com")
+        page = self.render()
+        self.assertEqual(self.listed(page), [
+            ("studio_ab02", "studio_ab02 Claude 87%", ("studio_", "ab02")),
+            ("studio_ab1", "studio_ab1 Claude 100%", ("studio", "_ab1")),
+            ("studio_ab11", "studio_ab11 Claude 5%", ("studio_", "ab11")),
+            ("studio-ab02", "studio-ab02 Codex 100%", ("studio-ab02",))])  # alone among Codex's
+        # The values under the pointer and the Korean page name them whole, the same way.
+        self.assertEqual([s["name"] for s in self.data(page)["series"]], ["studio_ab02", "studio_ab1", "studio_ab11", "studio-ab02"])
+        self.assertEqual(self.listed(self.render(lang="ko")), self.listed(page))
+        self.assert_apart(page)
+        css = app._static()["style.css"].decode()
+        for part in ("start", "end"):
+            self.assertIn(f".graph-name-{part} {{", css)
+
+    def test_whole_emails_keep_the_end_that_differs(self):
+        self.add(("claude", "p"), email="jhkim@example.com")
+        self.add(("claude", "q"), email="jhkim@example.org")
+        self.assertEqual([row[2] for row in self.listed(self.render())], [("jhkim@example", ".com"), ("jhkim@example", ".org")])
+
+    def test_short_names_and_names_that_part_early_stay_whole(self):
+        self.add(WORK, email="studio_ab02@example.com")
+        self.assertEqual(self.listed(self.render()), [("studio_ab02", "studio_ab02 Claude 50%", ("studio_ab02",))])  # alone
+        for key, email in ((HOME, "me@example.com"), (("codex", "m"), "mo@example.com"), (("claude", "k"), "kim.jonathan.dev@example.com"),
+                           (("claude", "j"), "kim.jane.dev@example.com"), (("codex", "d"), "stud@example.com")):
+            self.add(key, email=email)
+        # Parting within the first characters, which a cut at the end leaves in sight.
+        self.assertEqual({row[0]: row[2] for row in self.listed(self.render())},
+                         {"studio_ab02": ("studio_ab02",), "me": ("me",), "mo": ("mo",), "kim.jonathan.dev": ("kim.jonathan.dev",),
+                          "kim.jane.dev": ("kim.jane.dev",), "stud": ("stud",)})
+
+    def test_names_alike_with_markup_in_them(self):
+        for n in (1, 2):
+            self.add(("claude", f"a{n}"), email=f"<b>&\"'_ab0{n}@example.com")
+        page = self.render()
+        self.assertNotIn("<b>", page)
+        self.assertIn('title="&lt;b&gt;&amp;&quot;&#x27;_ab01" aria-label="&lt;b&gt;&amp;&quot;&#x27;_ab01 Claude 50%">', page)
+        self.assertIn('<span class="graph-name-start">&lt;b&gt;&amp;&quot;&#x27;_</span><span class="graph-name-end">ab01</span>', page)
+        self.assertEqual([row[2] for row in self.listed(page)], [("<b>&\"'_", "ab01"), ("<b>&\"'_", "ab02")])
+
+    def test_a_name_is_not_cut_inside_a_character(self):
+        accent, heart, thumb, flag, jamo = "e\u0301", "\u2764\ufe0f", "\U0001f44d\U0001f3fd", "\U0001f1f0\U0001f1f7", chr(0x1100) + chr(0x1161)
+        for base, ends in ((f"abcdefghij{accent}xy", "wz"), (f"abcdefgh{heart}01", "23"), (f"abcdefgh{thumb}01", "23"),
+                           (f"abcdef{flag}01", "23"), (f"abcdef{jamo}01", "23")):
+            with self.subTest(base):
+                self.readings.clear()
+                for n, end in enumerate(ends):
+                    self.add(("claude", f"a{n}"), email=f"{base}{end}@example.com")
+                start, rest = self.listed(self.render())[0][2]
+                self.assertTrue(start)
+                self.assertEqual(start + rest, base + ends[0])
+                self.assertNotIn(unicodedata.category(rest[0]), graph.JOINED)
+                self.assertFalse(graph._joins(start + rest, len(start)))
+
+    def test_names_alike_in_two_places(self):
+        for place in ("east", "west"):
+            for number in ("02", "11"):
+                self.add(("claude", f"{place}{number}"), email=f"studio_production_{place}_ab{number}@example.com")
+        page = self.render()
+        self.assertEqual([row[2] for row in self.listed(page)], [
+            ("studio_production_e", "ast_ab02"), ("studio_production_e", "ast_ab11"),
+            ("studio_production_w", "est_ab02"), ("studio_production_w", "est_ab11")])
+        self.assert_apart(page)
+
+    def test_the_other_service_does_not_count(self):
+        # The same name in both services: each line names its service, so the name stays whole.
+        self.add(WORK, email="studio_production_ab02@example.com")
+        self.add(HOME, email="studio_production_ab02@example.com")
+        self.assertEqual([row[2] for row in self.listed(self.render())], [("studio_production_ab02",)] * 2)
+        # Either service alone shows its names as the whole list does.
+        for place in ("east", "west"):
+            for service in ("claude", "codex"):
+                self.add((service, place), email=f"studio_production_{place}_ab02@example.com")
+        whole = self.listed(self.render())
+        self.assertEqual(whole, self.listed(self.render(show="claude")) + self.listed(self.render(show="codex")))
+        self.assert_apart(self.render())
+
+    def test_an_end_that_is_another_name(self):
+        for n, local in enumerate(("studio_marketing-international", "studio_sales-international", "marketing-international")):
+            self.add(("claude", f"a{n}"), email=f"{local}@example.com")
+        page = self.render()
+        self.assertEqual([row[2] for row in self.listed(page)], [
+            ("marketing-international",), ("studio_marketin", "g-international"), ("studio_sale", "s-international")])
+        self.assert_apart(page)
+        # An end too long for the list leaves room for the start's ellipsis.
+        self.assertIn("max-width: calc(100% - 1em)", app._static()["style.css"].decode())
+
+    def test_a_name_that_ends_another_keeps_its_end(self):
+        # A name inside another that starts otherwise: the starts tell them apart, the ends their numbers.
+        for local in ("studio_production_ab02", "studio_production_ab11", "old_studio_production_ab02", "old_studio_production_ab11"):
+            self.add(("claude", local[:3] + local[-2:]), email=f"{local}@example.com")
+        page = self.render()
+        self.assertEqual([row[2] for row in self.listed(page)], [
+            ("old_studio_production_", "ab02"), ("old_studio_production_", "ab11"), ("studio_production_", "ab02"), ("studio_production_", "ab11")])
+        self.assert_apart(page)
+
+    def test_short_starts_stay_whole(self):
+        # A start that would keep fewer than HEAD narrow characters: the name stays as it was.
+        for n, local in enumerate(("a가나가1", "a가나가2", "abcdef1", "abcdef2", "xycdef1", "xycdef2")):
+            self.add(("claude", f"a{n}"), email=f"{local}@example.com")
+        self.assertEqual([row[2] for row in self.listed(self.render())], [
+            ("abcdef1",), ("abcdef2",), ("a가나가1",), ("a가나가2",), ("xycdef1",), ("xycdef2",)])
+
+    def test_wide_letters_count_twice(self):
+        for n, letter in enumerate("갑을병"):
+            self.add(("claude", f"a{n}"), email=f"가나다라마{letter}-studio-team@example.com")
+        page = self.render()
+        self.assertEqual([row[2] for row in self.listed(page)], [
+            ("가나다라마", "갑-studio-team"), ("가나다라마", "병-studio-team"), ("가나다라마", "을-studio-team")])
+        self.assert_apart(page)
+        # Told apart within six narrow characters only when the one that differs is counted too.
+        self.readings.clear()
+        for n, letter in enumerate("갑을"):
+            self.add(("claude", f"b{n}"), email=f"가나a{letter}-studio-team@example.com")
+        self.assertEqual([row[2] for row in self.listed(self.render())], [("가나a", "갑-studio-team"), ("가나a", "을-studio-team")])
 
 
 if __name__ == "__main__":

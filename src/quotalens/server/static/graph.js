@@ -40,6 +40,10 @@
     });
     times.sort(function (a, b) { return a - b; });
     var at = -1;
+    // The tip's rows with their percents, and the percent at the pointer's height (null from the keys).
+    var rows = [], pointer = null;
+    // How close in pixels a line must pass to the pointer for its account to stand out.
+    var NEAR_PX = 12;
 
     // The place of the entry nearest to a time in a list sorted by time.
     function nearest(list, time, of) {
@@ -62,8 +66,24 @@
       tip.hidden = true;
       cross.setAttribute("visibility", "hidden");
     }
+    // The account whose line passes nearest the pointer, on a band; lines at the same percent all count.
+    function mark() {
+      var best = Infinity;
+      rows.forEach(function (r) {
+        r.away = pointer === null ? Infinity : Math.abs(r.value - pointer) / graph.top * plot.clientHeight;
+        best = Math.min(best, r.away);
+      });
+      rows.forEach(function (r) { r.row.classList.toggle("graph-tip-near", best <= NEAR_PX && r.away === best); });
+    }
+    // Beside the line, on the side with more room, and never past the graph's edge.
+    function put() {
+      var place = (times[at] - graph.start) / (graph.end - graph.start);
+      var width = plot.clientWidth, x = place * width;
+      var left = place > 0.5 ? x - tip.offsetWidth - 12 : x + 12;
+      tip.style.left = Math.max(0, Math.min(left, width - tip.offsetWidth)) + "px";
+    }
     function show(index) {
-      if (index === at) return;
+      if (index === at) { mark(); put(); return; }
       at = index;
       var time = times[index];
       var place = (time - graph.start) / (graph.end - graph.start);
@@ -71,6 +91,7 @@
       cross.setAttribute("x2", place * 100 + "%");
       cross.setAttribute("visibility", "visible");
       tip.textContent = "";
+      rows = [];
       add(tip, "div", "graph-tip-time", clock.format(new Date(time * 1000)));
       graph.series.map(function (s) {
         return { series: s, value: s.values[nearest(s.values, time, function (v) { return v[0]; })] };
@@ -91,12 +112,11 @@
         add(row, "span", "graph-value", r.value[1] + "%");
         add(row, "span", "graph-name", r.series.name);
         add(row, "span", "graph-service", r.series.service);
+        rows.push({ row: row, value: r.value[1] });
       });
+      mark();
       tip.hidden = false;
-      // Beside the line, on the side with more room, and never past the graph's edge.
-      var width = plot.clientWidth, x = place * width;
-      var left = place > 0.5 ? x - tip.offsetWidth - 12 : x + 12;
-      tip.style.left = Math.max(0, Math.min(left, width - tip.offsetWidth)) + "px";
+      put();
     }
     // Whether a line is drawn at this time or close to it: half of a gap between lines stays empty.
     function drawn(time) {
@@ -112,6 +132,7 @@
     function follow(event) {
       var box = plot.getBoundingClientRect();
       var time = graph.start + (event.clientX - box.left) / box.width * (graph.end - graph.start);
+      pointer = (1 - (event.clientY - box.top) / box.height) * graph.top;
       if (drawn(time)) show(nearest(times, time, function (t) { return t; })); else hide();
     }
     plot.addEventListener("pointermove", follow);
@@ -127,6 +148,8 @@
       var step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
       if (!step) return;
       event.preventDefault();
+      // The keys have no height: no account stands out.
+      pointer = null;
       if (at < 0) { show(times.length - 1); return; }
       // Accounts read in one round count as one step.
       var next = at;
