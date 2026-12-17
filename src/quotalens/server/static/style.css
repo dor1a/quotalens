@@ -168,7 +168,9 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
 .graph-list::-webkit-scrollbar { width: 6px; }
 .graph-list::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ink-3); }
 @supports not selector(::-webkit-scrollbar) { .graph-list { scrollbar-width: thin; } }
-.graph-list a, .graph-tip-row { display: flex; align-items: center; gap: 8px; }
+.graph-tip-row { display: flex; align-items: center; gap: 8px; }
+/* Line, name, service, percent: the name takes what the others leave, so every row has the same columns. */
+.graph-list a { display: grid; grid-template-columns: 24px minmax(0, 1fr) 3.6em 3em; align-items: center; column-gap: 8px; }
 /* A click shows only the accounts clicked; the others stay in the list, gray. */
 .graph-list a { color: inherit; text-decoration: none; }
 .graph-list a:hover .graph-name { text-decoration: underline; }
@@ -184,7 +186,7 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
 .graph-name-end { flex: none; max-width: calc(100% - 1em); overflow: hidden; text-overflow: ellipsis; }
 .graph-service { flex: none; color: var(--ink-3); }
 .graph-value { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
-.graph-list .graph-value { min-width: 36px; margin-left: auto; text-align: right; }
+.graph-list .graph-value { text-align: right; }
 .graph-list .graph-off .graph-name, .graph-list .graph-off .graph-value { color: var(--ink-3); font-weight: 400; }
 .graph-off .graph-key { opacity: 0.35; }
 .graph-tip {
