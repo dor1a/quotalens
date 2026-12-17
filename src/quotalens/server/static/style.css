@@ -162,15 +162,17 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
 .graph-dots circle { fill: var(--color); }
 .graph-side { display: flex; flex-direction: column; gap: 8px; grid-column: 3; grid-row: 1 / 3; min-width: 220px; min-height: 0; }
 .graph-side .ranges { padding-left: 10px; }
-/* scroll, not auto: a bar that comes and goes is not counted in the width. */
-.graph-list { flex: 1; min-height: 0; overflow-y: scroll; margin: 0; padding: 2px 10px 2px 14px; list-style: none; font-size: 12.5px; }
+/* scroll, not auto: a bar that comes and goes is not counted in the width. The bar (6px) and the room before it
+   stand in the panel's own padding, so the percents end where the panel's content does. */
+.graph-list { flex: 1; min-height: 0; overflow-y: scroll; margin: 0 -14px 0 0; padding: 2px 8px 2px 14px; list-style: none; font-size: 12.5px; }
 /* Always in sight when there are more accounts than fit; macOS hides its own. */
 .graph-list::-webkit-scrollbar { width: 6px; }
 .graph-list::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ink-3); }
 @supports not selector(::-webkit-scrollbar) { .graph-list { scrollbar-width: thin; } }
 .graph-tip-row { display: flex; align-items: center; gap: 8px; }
-/* Line, name, service, percent: one set of columns for all rows, the last two as wide as their longest text. */
-.graph-list { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; column-gap: 8px; align-content: start; }
+/* Line, name, service, percent: one set of columns for all rows, each as wide as its longest text. Room left over
+   goes half to the name and half to the service, so the gaps after them stay equal. */
+.graph-list { display: grid; grid-template-columns: 24px minmax(0, auto) auto max-content; column-gap: 8px; align-content: start; }
 .graph-list li, .graph-list a { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; }
 /* A click shows only the accounts clicked; the others stay in the list, gray. */
 .graph-list a { color: inherit; text-decoration: none; }
@@ -208,7 +210,7 @@ body:has(.graph-full) :is(.top, main, .foot) { max-width: none; }
   .graph-full .graph-body { grid-template-rows: max(260px, calc(100dvh - 280px)) 24px auto; }
   .graph-side { grid-column: 1 / 3; grid-row: 3; padding-top: 12px; }
   .graph-side .ranges { padding-left: 0; }
-  .graph-list { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 28px; overflow: visible; padding: 0; }
+  .graph-list { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 28px; overflow: visible; margin: 0; padding: 0; }
   .graph-list li { display: block; grid-column: auto; }
   .graph-list a { grid-template-columns: 24px minmax(0, 1fr) 3.4em 2.9em; column-gap: 8px; }
   .graph-list li + li { margin: 0; }
